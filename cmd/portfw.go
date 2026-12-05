@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/midnight-wonderer/masqray/config"
 	"github.com/midnight-wonderer/masqray/core"
 	"github.com/midnight-wonderer/masqray/internal"
 	"github.com/midnight-wonderer/masqray/internal/proxy"
@@ -30,22 +31,32 @@ var portFwCmd = &cobra.Command{
 
 		var localPortMappings []internal.PortMapping
 		for _, port := range localPorts {
-			pm, err := internal.ParsePortMapping(port)
+			pms, err := internal.ParsePortMappings(port)
 			if err != nil {
 				cmd.Printf("Failed to parse local port mapping: %v\n", err)
 				return
 			}
-			localPortMappings = append(localPortMappings, pm)
+			localPortMappings = append(localPortMappings, pms...)
+		}
+
+		var remoteDefaultBinds []string
+		noTunnelIPv4, _ := cmd.Flags().GetBool("no-tunnel-ipv4")
+		noTunnelIPv6, _ := cmd.Flags().GetBool("no-tunnel-ipv6")
+		if !noTunnelIPv4 && config.AppConfig.IPv4 != "" {
+			remoteDefaultBinds = append(remoteDefaultBinds, config.AppConfig.IPv4)
+		}
+		if !noTunnelIPv6 && config.AppConfig.IPv6 != "" {
+			remoteDefaultBinds = append(remoteDefaultBinds, config.AppConfig.IPv6)
 		}
 
 		var remotePortMappings []internal.PortMapping
 		for _, port := range remotePorts {
-			pm, err := internal.ParsePortMapping(port)
+			pms, err := internal.ParsePortMappings(port, remoteDefaultBinds...)
 			if err != nil {
 				cmd.Printf("Failed to parse remote port mapping: %v\n", err)
 				return
 			}
-			remotePortMappings = append(remotePortMappings, pm)
+			remotePortMappings = append(remotePortMappings, pms...)
 		}
 
 		alwaysReconnect := true
