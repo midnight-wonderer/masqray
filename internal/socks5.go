@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Diniboy1123/usque/core"
 	"github.com/txthinking/runnergroup"
 	"github.com/txthinking/socks5"
-	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
 // SOCKS5Config holds listen address, auth, tunnel dialers, and timeouts for [SOCKS5Server].
@@ -21,9 +21,9 @@ type SOCKS5Config struct {
 	Addr       string
 	Username   string
 	Password   string
-	Resolver   *TunnelDNSResolver
-	TunNet     *netstack.Net
-	DialTCP    func(ctx context.Context, network, address string) (net.Conn, error)
+	Resolver   core.DNSResolver
+	Dialer     core.StreamDialer
+	LocalDNS   bool
 	TCPOnly    bool
 	TCPTimeout time.Duration // 0 = no deadline on TCP CONNECT relay
 	UDPTimeout time.Duration // 0 = no deadline on remote UDP reads
@@ -37,13 +37,11 @@ type SOCKS5Server struct {
 }
 
 func NewSOCKS5Server(cfg SOCKS5Config) (*SOCKS5Server, error) {
-	if cfg.DialTCP == nil {
-		if cfg.Resolver == nil {
-			return nil, errors.New("socks5: Resolver is required")
-		}
-		if cfg.TunNet == nil {
-			return nil, errors.New("socks5: TunNet is required")
-		}
+	if cfg.Dialer == nil {
+		return nil, errors.New("socks5: Dialer is required")
+	}
+	if cfg.LocalDNS && cfg.Resolver == nil {
+		return nil, errors.New("socks5: Resolver is required when LocalDNS is enabled")
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = log.Default()
@@ -227,73 +225,44 @@ func logSOCKSError(stage string, addr net.Addr, err error) {
 }
 
 func (s *SOCKS5Server) dialTCP(network, _, raddr string) (net.Conn, error) {
-	if s.cfg.DialTCP != nil {
-		return s.cfg.DialTCP(context.Background(), network, raddr)
-	}
-	// Default (tunnel DNS): one netstack lookup + dial, same as the old things-go WithDial path.
-	if s.cfg.Resolver.TunNet != nil {
-		return s.cfg.TunNet.DialContext(context.Background(), network, raddr)
-	}
-	host, port, err := net.SplitHostPort(raddr)
+	target, err := s.resolveTarget(context.Background(), raddr)
 	if err != nil {
 		return nil, err
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		addr, err := net.ResolveTCPAddr(network, raddr)
-		if err != nil {
-			return nil, err
-		}
-		return s.cfg.TunNet.DialContextTCP(context.Background(), addr)
-	}
-	resIP, err := s.cfg.Resolver.Resolve(context.Background(), host)
-	if err != nil {
-		return nil, err
-	}
-	addr, err := net.ResolveTCPAddr(network, net.JoinHostPort(resIP.String(), port))
-	if err != nil {
-		return nil, err
-	}
-	return s.cfg.TunNet.DialContextTCP(context.Background(), addr)
+	return s.cfg.Dialer.DialContext(context.Background(), network, target)
 }
 
 func (s *SOCKS5Server) dialUDP(network, laddr, raddr string) (net.Conn, error) {
-	if s.cfg.Resolver.TunNet != nil {
-		c, err := s.cfg.TunNet.DialContext(context.Background(), network, raddr)
-		if err != nil {
-			if strings.Contains(err.Error(), "port is in use") {
-				return nil, &net.AddrError{Err: "address already in use", Addr: laddr}
-			}
-			return nil, err
-		}
-		return c, nil
-	}
-	host, port, err := net.SplitHostPort(raddr)
+	target, err := s.resolveTarget(context.Background(), raddr)
 	if err != nil {
 		return nil, err
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		addr, err := net.ResolveUDPAddr(network, raddr)
-		if err != nil {
-			return nil, err
-		}
-		return s.cfg.TunNet.DialUDP(nil, addr)
-	}
-	resIP, err := s.cfg.Resolver.Resolve(context.Background(), host)
-	if err != nil {
-		return nil, err
-	}
-	addr, err := net.ResolveUDPAddr(network, net.JoinHostPort(resIP.String(), port))
-	if err != nil {
-		return nil, err
-	}
-	rc, err := s.cfg.TunNet.DialUDP(nil, addr)
+	c, err := s.cfg.Dialer.DialContext(context.Background(), network, target)
 	if err != nil {
 		if strings.Contains(err.Error(), "port is in use") {
 			return nil, &net.AddrError{Err: "address already in use", Addr: laddr}
 		}
 		return nil, err
 	}
-	return rc, nil
+	return c, nil
+}
+
+func (s *SOCKS5Server) resolveTarget(ctx context.Context, raddr string) (string, error) {
+	if !s.cfg.LocalDNS || s.cfg.Resolver == nil {
+		return raddr, nil
+	}
+	host, port, err := net.SplitHostPort(raddr)
+	if err != nil {
+		return "", err
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return raddr, nil
+	}
+	resIP, err := s.cfg.Resolver.Resolve(ctx, host)
+	if err != nil {
+		return "", err
+	}
+	return net.JoinHostPort(resIP.String(), port), nil
 }
 
 func (s *SOCKS5Server) TCPHandle(srv *socks5.Server, c *net.TCPConn, r *socks5.Request) error {

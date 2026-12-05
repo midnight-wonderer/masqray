@@ -7,15 +7,15 @@ import (
 	"net/netip"
 	"time"
 
-	"golang.zx2c4.com/wireguard/tun/netstack"
+	"github.com/Diniboy1123/usque/core"
 )
 
 // TunnelDNSResolver implements a DNS resolver that uses the provided DNS servers
-// either inside a MASQUE tunnel (if TunNet is set) or over the system network (if TunNet is nil).
+// either inside a tunnel (if Dialer is set) or over the system network (if Dialer is nil).
 type TunnelDNSResolver struct {
-	// TunNet is the network stack for the tunnel you want to use for DNS resolution.
+	// Dialer is the stream dialer for the tunnel you want to use for DNS resolution.
 	// If nil, DNS queries are sent over the system network.
-	TunNet *netstack.Net
+	Dialer core.StreamDialer
 
 	// DNSAddrs is the list of DNS servers to use for resolution.
 	DNSAddrs []netip.Addr
@@ -71,9 +71,9 @@ func (r TunnelDNSResolver) Resolve(ctx context.Context, name string) (net.IP, er
 
 		go func(dnsHost string) {
 			var dialFunc func(context.Context, string, string) (net.Conn, error)
-			if r.TunNet != nil {
+			if r.Dialer != nil {
 				dialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
-					return r.TunNet.DialContext(ctx, "udp", dnsHost)
+					return r.Dialer.DialContext(ctx, "udp", dnsHost)
 				}
 			} else {
 				dialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -109,16 +109,8 @@ func (r TunnelDNSResolver) Resolve(ctx context.Context, name string) (net.IP, er
 	return nil, fmt.Errorf("all DNS servers failed: %v", lastErr)
 }
 
-// NewNetstackResolver returns a *net.Resolver that uses the tunnel network stack
-// and provided DNS servers for DNS queries.
-//
-// Parameters:
-//   - tunNet: *netstack.Net - The tunnel network stack.
-//   - dnsAddrs: []netip.Addr - DNS server addresses.
-//
-// Returns:
-//   - *net.Resolver - A resolver that routes queries through the tunnel.
-func NewNetstackResolver(tunNet *netstack.Net, dnsAddrs []netip.Addr) *net.Resolver {
+// NewTunnelResolver returns a *net.Resolver that routes DNS queries through dialer.
+func NewTunnelResolver(dialer core.StreamDialer, dnsAddrs []netip.Addr) *net.Resolver {
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -126,7 +118,7 @@ func NewNetstackResolver(tunNet *netstack.Net, dnsAddrs []netip.Addr) *net.Resol
 				return nil, fmt.Errorf("no DNS servers configured")
 			}
 			dnsHost := net.JoinHostPort(dnsAddrs[0].String(), "53")
-			return tunNet.DialContext(ctx, "udp", dnsHost)
+			return dialer.DialContext(ctx, "udp", dnsHost)
 		},
 	}
 }
@@ -149,12 +141,12 @@ func NewStaticResolver(dnsAddrs []netip.Addr) *net.Resolver {
 //
 //   - localDNS: do not use the tunnel for DNS; use dnsAddrs on the host, or OS if systemDNS.
 //   - systemDNS: with localDNS, use net.DefaultResolver (ignores dnsAddrs for lookups).
-func GetProxyResolver(localDNS, systemDNS bool, tunNet *netstack.Net, dnsAddrs []netip.Addr, timeout time.Duration) *net.Resolver {
+func GetProxyResolver(localDNS, systemDNS bool, dialer core.StreamDialer, dnsAddrs []netip.Addr, timeout time.Duration) *net.Resolver {
 	if localDNS {
 		if systemDNS {
 			return net.DefaultResolver
 		}
 		return NewStaticResolver(dnsAddrs)
 	}
-	return NewNetstackResolver(tunNet, dnsAddrs)
+	return NewTunnelResolver(dialer, dnsAddrs)
 }
