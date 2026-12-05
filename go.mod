@@ -29,6 +29,9 @@ require (
 	github.com/go-gost/tls-dissector v0.3.1 // indirect
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/go-redis/redis/v8 v8.11.5 // indirect
+	github.com/go-regexp/engine v0.4.1 // indirect
+	github.com/go-ruby-regexp/regexp v0.2.1 // indirect
+	github.com/go-ruby-strscan/strscan v0.0.0-20261120141222-a5a0c3d58cee // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/gobwas/glob v0.2.3 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect

@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"log"
 	"math/big"
 	"net"
@@ -16,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-ruby-strscan/strscan"
 	"github.com/quic-go/quic-go"
 )
 
@@ -141,66 +141,69 @@ func DefaultQuicConfig(keepalivePeriod time.Duration, initialPacketSize uint16) 
 	return cfg
 }
 
-type portMappingPart struct {
-	value     string
-	bracketed bool
+func scanPortMappingHost(ss *strscan.Scanner) (string, bool) {
+	if _, ok := ss.Scan(`\[([^\[\]]+)\]`); ok {
+		return ss.Group(1)
+	}
+	return ss.Scan(`[^:\[\]]+`)
 }
 
-// parsePortNumber validates that s is an unsigned decimal port in 1..65535.
-func parsePortNumber(s string) (int, error) {
-	if s == "" {
-		return 0, errors.New("empty port")
+func scanPortMappingPort(ss *strscan.Scanner) (int, bool) {
+	raw, ok := ss.Scan(`[0-9]+`)
+	if !ok {
+		return 0, false
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, errors.New("non-numeric port")
-		}
-	}
-	p, err := strconv.Atoi(s)
+	p, err := strconv.Atoi(raw)
 	if err != nil || p <= 0 || p > 65535 {
-		return 0, errors.New("port out of range")
+		return 0, false
 	}
-	return p, nil
+	return p, true
 }
 
-func splitPortMapping(s string) ([]portMappingPart, error) {
-	var parts []portMappingPart
-	for len(s) > 0 {
-		// Handle IPv6
-		if strings.HasPrefix(s, "[") {
-			end := strings.IndexByte(s, ']')
-			if end == -1 {
-				return nil, fmt.Errorf("unclosed '[' in %q", s)
-			}
-			val := s[1:end]
-			if val == "" {
-				return nil, fmt.Errorf("empty brackets in %q", s)
-			}
-			parts = append(parts, portMappingPart{value: val, bracketed: true}) // host without brackets
-			s = s[end+1:]
-			if len(s) > 0 {
-				if !strings.HasPrefix(s, ":") {
-					return nil, fmt.Errorf("expected ':' after ']' in %q", s)
-				}
-				s = s[1:]
-				if len(s) == 0 {
-					return nil, errors.New("extra trailing colon detected")
-				}
-			}
-			continue
-		}
-
-		// Handle non-bracket inputs
-		head, rest, found := strings.Cut(s, ":")
-		parts = append(parts, portMappingPart{value: head})
-		if !found {
-			break
-		} else if len(rest) == 0 {
-			return nil, errors.New("extra trailing colon detected")
-		}
-		s = rest
+func scanPortMapping4(ss *strscan.Scanner) (bind string, localPort int, remoteHost string, remotePort int, ok bool) {
+	if bind, ok = scanPortMappingHost(ss); !ok {
+		return
 	}
-	return parts, nil
+	if _, ok = ss.Skip(`:`); !ok {
+		return
+	}
+	if localPort, ok = scanPortMappingPort(ss); !ok {
+		return
+	}
+	if _, ok = ss.Skip(`:`); !ok {
+		return
+	}
+	if remoteHost, ok = scanPortMappingHost(ss); !ok {
+		return
+	}
+	if _, ok = ss.Skip(`:`); !ok {
+		return
+	}
+	if remotePort, ok = scanPortMappingPort(ss); !ok {
+		return
+	}
+	ok = ss.EOS()
+	return
+}
+
+func scanPortMapping3(ss *strscan.Scanner) (localPort int, remoteHost string, remotePort int, ok bool) {
+	if localPort, ok = scanPortMappingPort(ss); !ok {
+		return
+	}
+	if _, ok = ss.Skip(`:`); !ok {
+		return
+	}
+	if remoteHost, ok = scanPortMappingHost(ss); !ok {
+		return
+	}
+	if _, ok = ss.Skip(`:`); !ok {
+		return
+	}
+	if remotePort, ok = scanPortMappingPort(ss); !ok {
+		return
+	}
+	ok = ss.EOS()
+	return
 }
 
 // ParsePortMappings parses a port mapping string into one or more PortMappings.
@@ -209,51 +212,36 @@ func splitPortMapping(s string) ([]portMappingPart, error) {
 // When bind_address is omitted, one PortMapping is produced per address in
 // defaultBinds (falling back to "localhost" when defaultBinds is empty).
 func ParsePortMappings(port string, defaultBinds ...string) ([]PortMapping, error) {
-	parts, err := splitPortMapping(port)
 	invalidPortError := errors.New("invalid port mapping format (expected format: [bind_address:]local_port:remote_host:remote_port)")
-	if err != nil {
-		return nil, invalidPortError
-	}
 
+	ss := strscan.New(port)
 	var bindSpecs []string
-	switch len(parts) {
-	case 3:
+	var localPort int
+	var remoteHost string
+	var remotePort int
+
+	if bind, lp, rh, rp, ok := scanPortMapping4(ss); ok {
+		bindSpecs = []string{bind}
+		localPort, remoteHost, remotePort = lp, rh, rp
+	} else {
+		ss.Reset()
+		lp, rh, rp, ok := scanPortMapping3(ss)
+		if !ok {
+			return nil, invalidPortError
+		}
 		if len(defaultBinds) > 0 {
 			bindSpecs = defaultBinds
 		} else {
 			bindSpecs = []string{"localhost"}
 		}
-	case 4:
-		if parts[0].value == "" {
-			return nil, invalidPortError
-		}
-		bindSpecs = []string{parts[0].value}
-		parts = parts[1:]
-	default:
-		return nil, invalidPortError
+		localPort, remoteHost, remotePort = lp, rh, rp
 	}
 
-	if parts[0].bracketed {
-		return nil, errors.New("invalid local port")
-	}
-	localPort, err := parsePortNumber(parts[0].value)
-	if err != nil {
-		return nil, errors.New("invalid local port")
-	}
-
-	remoteHost := parts[1].value
 	if net.ParseIP(remoteHost) == nil && !isValidHostname(remoteHost) {
 		return nil, errors.New("invalid remote hostname/IP")
 	}
 
-	if parts[2].bracketed {
-		return nil, errors.New("invalid remote port")
-	}
-	remotePort, err := parsePortNumber(parts[2].value)
-	if err != nil {
-		return nil, errors.New("invalid remote port")
-	}
-
+	var err error
 	remoteHost, err = resolveBindAddress(remoteHost)
 	if err != nil {
 		return nil, errors.New("invalid remote address: " + err.Error())
