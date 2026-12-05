@@ -19,9 +19,8 @@ Masqray is a fork of [usque](https://github.com/Diniboy1123/usque), an open-sour
       - [On Windows](#on-windows)
       - [Routes on Linux](#routes-on-linux)
       - [Routes on Windows](#routes-on-windows)
-    - [SOCKS5 Proxy Mode (easy, cross-platform)](#socks5-proxy-mode-easy-cross-platform)
-    - [HTTP Proxy Mode (easy, cross-platform)](#http-proxy-mode-easy-cross-platform)
-    - [L4 Proxy Modes (easy, cross-platform)](#l4-proxy-modes-easy-cross-platform)
+    - [Proxy Mode (easy, cross-platform)](#proxy-mode-easy-cross-platform)
+    - [Transparent Proxy Mode (Linux only)](#transparent-proxy-mode-linux-only)
     - [Port Forwarding Mode (for Advanced Users, cross-platform)](#port-forwarding-mode-for-advanced-users-cross-platform)
     - [Connect/Disconnect Hooks](#connectdisconnect-hooks)
       - [Example on Linux](#example-on-linux)
@@ -42,7 +41,7 @@ Masqray is a fork of [usque](https://github.com/Diniboy1123/usque), an open-sour
     - [Why would you still switch?](#why-would-you-still-switch)
   - [Protocol \& research details](#protocol--research-details)
   - [Why was this built?](#why-was-this-built)
-  - [Why did you fork connect-ip-go?](#why-did-you-fork-connect-ip-go)
+  - [Why does this repo vendor `connect-ip-go`?](#why-does-this-repo-vendor-connect-ip-go)
   - [Why the name?](#why-the-name)
   - [Contributing](#contributing)
   - [Acknowledgements](#acknowledgements)
@@ -80,10 +79,10 @@ You can deploy the tool using Docker. [Dockerfile](Dockerfile) is provided in th
 docker build -t masqray:latest .
 ```
 
-Example usage *(spawns a SOCKS proxy and exposes it on port 1080)*:
+Example usage *(spawns an auto-detecting SOCKS5/HTTP proxy on port 1080)*:
 
 ```shell
-docker run -it --rm -p 1080:1080 masqray:latest socks
+docker run -it --rm -p 1080:1080 masqray:latest proxy
 ```
 
 ## Usage
@@ -96,17 +95,16 @@ Usage:
   masqray [command]
 
 Available Commands:
-  completion    Generate the autocompletion script for the specified shell
-  enroll        Enrolls a MASQUE private key and switches mode
-  help          Help about any command
-  http-proxy    Expose Warp as an HTTP proxy with CONNECT support
-  l4-http-proxy Expose Warp as an L4 TCP-only HTTP proxy with CONNECT support
-  l4-socks      Expose Warp as an L4 TCP-only SOCKS5 proxy
-  nativetun     Expose Warp as a native TUN device
-  portfw        Forward ports through a MASQUE tunnel
-  register      Register a new client and enroll a device key
-  socks         Expose Warp as a SOCKS5 proxy
-  version       Print the version number of masqray
+  account     Print account details from the current config
+  completion  Generate the autocompletion script for the specified shell
+  enroll      Enrolls a MASQUE private key and switches mode
+  help        Help about any command
+  nativetun   Expose Warp as a native TUN device
+  portfw      Forward ports through a MASQUE tunnel
+  proxy       Expose Warp as a unified SOCKS5 / HTTP proxy
+  redirect    Expose Warp as a Linux transparent proxy (REDIRECT / TPROXY)
+  register    Register a new client and enroll a device key
+  version     Print the version number of masqray
 
 Flags:
   -c, --config string   config file (default is config.json) (default "config.json")
@@ -248,95 +246,52 @@ route add ::/0 [TUNNEL_GATEWAY] metric 1 if [TUN_INTERFACE_INDEX]
 > Always be careful with default routes, especially if you are running this on a headless machine. It is very easy to close yourself out of your current session. I suggest [network namespaces](https://man7.org/linux/man-pages/man7/network_namespaces.7.html) on Linux as a safer playground for experiments or a spare VM with physical access or serial console.
 > On Windows, you can set specific routes first such as `8.8.8.8/32` to ensure the tunnel works before adding a default route.
 
-### SOCKS5 Proxy Mode (easy, cross-platform)
+### Proxy Mode (easy, cross-platform)
 
-> [!TIP]
-> If you are OK with using QUIC (UDP) to connect to WARP and don't need UDP support for your SOCKS proxy, [L4 mode](#l4-proxy-modes-easy-cross-platform) is more efficient.
-
-If you just want to expose the tunnel as a quickly deployable proxy and your client supports SOCKS5, this mode is for you. It **supports both IPv4 and IPv6**. **TCP and UDP** even! It is also **cross-platform** and doesn't require any special kernel modules or root privileges. However it emulates an entire user-space network stack, so it can be resource hungry.
-
-To start a SOCKS5 proxy, you can run:
+If you want to expose the tunnel as a proxy without root privileges or kernel modules, use `masqray proxy`. By default it listens on `0.0.0.0:1080` and **auto-detects both SOCKS5 and HTTP (including `CONNECT`) on the same port**, supporting IPv4, IPv6, TCP, and UDP (SOCKS5 `UDP ASSOCIATE`).
 
 ```shell
-masqray socks
+masqray proxy
 ```
 
-By default this will launch a SOCKS5 proxy on `0.0.0.0:1080` **with no authentication**. You can choose to bind to a specific address and port by specifying `-b` and `-p` respectively. You can also enable authentication by specifying `-u` and `-w` for username and password. For example:
+You can bind to a specific address/port (`-b`, `-p`), require authentication (`-u`, `-w`), or restrict the protocol with `--proto auto|socks5|http`:
 
 ```shell
-masqray socks -b 127.0.0.1 -p 8080 -u myuser -w mypass
+masqray proxy -b 127.0.0.1 -p 8080 -u myuser -w mypass
 ```
 
-Will start a SOCKS5 proxy accessible only on `127.0.0.1:8080` with username `myuser` and password `mypass`.
-
-Test the proxy with `curl`:
+Test with `curl` (either SOCKS5 or HTTP works on the same port):
 
 ```shell
 curl -x socks5://myuser:mypass@localhost:8080 https://cloudflare.com/cdn-cgi/trace
-```
-
-> [!NOTE]
-> Since the proxy emulates its own networking stack, it's generally safe to say that users won't be able to access internal IPs and services the host has access to using the proxy. However the internal WARP network is available for them unfiltered. If you have ZeroTrust and Gateway on, users of your proxy may be able to reach each other as no manual filtering is applied. **Inside the tunnel they will be able to connect to any TCP or UDP service**.
-
-> [!CAUTION]
-> Local SOCKS5 **traffic is not encrypted** since SOCKS5 does not support encryption. You probably shouldn't transport statewide secrets from one device to another on a public WiFi that has `masqray` running.
-
-> [!NOTE]
-> For now only one `user:pass` is supported.
-
-### HTTP Proxy Mode (easy, cross-platform)
-
-> [!TIP]
-> If you are OK with using QUIC (UDP) to connect to WARP, [L4 mode](#l4-proxy-modes-easy-cross-platform) is more efficient.
-
-Another easy to "*get up and running*" mode of operation is the HTTP proxy mode. **Almost all clients support HTTP proxies**. Regular HTTP unencrypted traffic sent to this proxy will simply be forwarded to the WARP network. For HTTPS and any other **TCP traffic**, the proxy exposes a HTTP `CONNECT` method. This mode is **cross-platform** and doesn't require any special kernel modules or root privileges. However it emulates an entire user-space network stack, so it can be resource hungry.
-
-To start a HTTP proxy, you can run:
-
-```shell
-masqray http-proxy
-```
-
-By default this will launch a HTTP proxy on `0.0.0.0:8000` **with no authentication**. You can choose to bind to a specific address and port by specifying `-b` and `-p` respectively. You can also enable authentication by specifying `-u` and `-w` for username and password. For example:
-
-```shell
-masqray http-proxy -b 127.0.0.1 -p 8080 -u myuser -w mypass
-```
-
-Will start a HTTP proxy accessible only on `127.0.0.1:8080` with username `myuser` and password `mypass`.
-
-Test the proxy with `curl`:
-
-```shell
 curl -x http://myuser:mypass@localhost:8080 https://cloudflare.com/cdn-cgi/trace
 ```
 
-> [!NOTE]
-> Since the proxy emulates its own networking stack, it's generally safe to say that users won't be able to access internal IPs and services the host has access to using the proxy. However the internal WARP network is available for them unfiltered. If you have ZeroTrust and Gateway on, users of your proxy may be able to reach each other as no manual filtering is applied. **Inside the tunnel they will be able to connect to any TCP service.**
+* **L4 TCP-only fast path (`--l4`):** Pass `--l4` to use direct HTTP/3 `CONNECT` streams instead of the userspace `netstack` TCP/IP stack. This is faster and lighter for TCP-only workloads, but does not support UDP, `--http2`, or in-tunnel DNS.
+* **Split tunneling (`--bypass`):** Pass `--bypass` (repeatable) with CIDRs, IPs, or domain patterns to dial matching targets directly over the host network instead of through WARP (e.g. `--bypass 192.168.0.0/16 --bypass 10.0.0.0/8`).
 
 > [!CAUTION]
-> Local HTTP **traffic is not encrypted** since HTTP does not support encryption, and HTTPS isn't implemented. It should be trivial to add, but I didn't need it yet. You probably shouldn't transport statewide secrets from one device to another on a public WiFi that has `masqray` running.
+> Local proxy **traffic is not encrypted** between your client and `masqray`. Avoid exposing an unauthenticated or plain proxy on untrusted networks.
 
 > [!NOTE]
-> For now only one `user:pass` is supported.
+> Only a single `username:password` pair is supported.
 
-### L4 Proxy Modes (easy, cross-platform)
+### Transparent Proxy Mode (Linux only)
 
-If your clients are fine with TCP only proxying, the L4 modes are the lighter option. They use direct HTTP/3 CONNECT streams, skip UDP/datagram handling, and avoid the extra user-space networking stack that the full SOCKS5 and HTTP proxy modes need. They are cross-platform and do not require elevated privileges.
-
-Use `l4-http-proxy` when you want an HTTP proxy with CONNECT support, or `l4-socks` when you want SOCKS5 compatibility:
+`masqray redirect` exposes WARP as a Linux transparent proxy using `REDIRECT` (`SO_ORIGINAL_DST`) or `TPROXY` (`IP_TRANSPARENT`), backed by the `netstack` tunnel.
 
 ```shell
-masqray l4-http-proxy
+sudo masqray redirect -b 127.0.0.1 -p 12345 --mark 100
 ```
 
-```shell
-masqray l4-socks
-```
+* `--tproxy`: Use Linux `TPROXY` instead of NAT `REDIRECT` for TCP.
+* `--udp`: Also listen for redirected UDP traffic via Linux `TPROXY` (requires Linux policy routing via `ip rule` / `ip route local`).
+* `--sniffing`: Sniff HTTP `Host`, TLS SNI, and QUIC SNI so domain-based `--bypass` rules work on transparently redirected connections.
+* `--bypass`: CIDRs, IPs, or domain patterns to split-tunnel directly over the host network.
+* `--mark`: Sets `SO_MARK` on `masqray`'s own outbound MASQUE sockets so firewall rules can exclude them and prevent routing loops.
 
-They support the same bind, port, auth, DNS, and hook flags as the other proxy modes. **For TCP-only workloads, these modes should generally outperform the full proxy stack.**
-
-More details [in the wiki](https://github.com/Diniboy1123/usque/wiki/L4-proxy-mode).
+> [!IMPORTANT]
+> You must configure `iptables` / `nftables` (and policy routing for `--tproxy` / `--udp`) to redirect traffic to `masqray redirect`, and exclude `masqray`'s own outbound QUIC/HTTP3 and local DNS sockets (e.g. via `--mark` or UID match) to avoid routing loops.
 
 ### Port Forwarding Mode (for Advanced Users, cross-platform)
 
@@ -381,7 +336,7 @@ Hooks run **fire-and-forget** in the background, so a hung hook cannot stall the
 The hook subprocess inherits the parent environment (so `PATH`, `HOME`, etc. work normally) plus the following `MASQRAY_*` variables:
 
 - `MASQRAY_EVENT`: `connect` or `disconnect`.
-- `MASQRAY_MODE`: `nativetun`, `socks`, `http-proxy`, `l4-socks`, `l4-http-proxy`, or `portfw`.
+- `MASQRAY_MODE`: `nativetun`, `proxy`, `redirect`, or `portfw`.
 - `MASQRAY_IFACE`: tun interface name (only set in `nativetun` mode).
 - `MASQRAY_IPV4`: internal IPv4 from the config.
 - `MASQRAY_IPV6`: internal IPv6 from the config.
@@ -539,7 +494,7 @@ By default all modes except for the native tunnel mode will use [Quad9](https://
 For example:
 
 ```shell
-masqray socks -d 1.1.1.1 -d 1.0.0.1 -d 2606:4700:4700::1111 -d 2606:4700:4700::1001
+masqray proxy -d 1.1.1.1 -d 1.0.0.1 -d 2606:4700:4700::1111 -d 2606:4700:4700::1001
 ```
 
 Native tunnels will not customize DNS. Whatever you have set on your system will be preferred. Routing of DNS packets to the tunnel or somewhere else is also entirely up to you.
@@ -592,9 +547,9 @@ I figured this while casually sitting on a train, browsing the interwebz with Wa
 
 While it doesn't exactly solve the reconnect issue yet either, it is planned. And with the leap forward to open-sourcing this, I hope that the community can help me make this tool better and more reliable.
 
-## Why did you fork connect-ip-go?
+## Why does this repo vendor `connect-ip-go`?
 
-Because Cloudflare's implementation isn't exactly RFC 9484 compliant and it's not going to work without directly monkey patching the library. Find my ugly, but hopefully working version [here](https://github.com/Diniboy1123/connect-ip-go).
+Because Cloudflare's implementation isn't strictly RFC 9484 compliant and needs small extensions (`cf-connect-ip` protocol negotiation, HTTP/2 fallback, and zero-copy packet buffers). `masqray` vendors upstream [`quic-go/connect-ip-go`](https://github.com/quic-go/connect-ip-go) via `git subtree` under [`third_party/connect-ip-go/`](third_party/connect-ip-go/) with Cloudflare extensions isolated in `cf_*.go` files.
 
 ## Why the name?
 
@@ -612,12 +567,12 @@ This tool wouldn't exist without the following incredible projects. Please go an
 
 - [Cloudflare Blogs](https://blog.cloudflare.com/) - They have some interesting insights documented across their blogs. I learned some bits and pieces from there.
 - [cobra](github.com/spf13/cobra) - Powerful CLI library for Go. Used for the CLI interface. Absolutely love it.
-- [connect-ip-go](https://github.com/quic-go/connect-ip-go) - ~~The only open-source implementation for `RFC 9484` I could find.~~ (this is not true anymore, [see](RESEARCH.md#interesting-other-connect-ip-related-projects)) Our entire IP tunneling depends on this. We rely on my fork of this project heavily.
+- [connect-ip-go](https://github.com/quic-go/connect-ip-go) - ~~The only open-source implementation for `RFC 9484` I could find.~~ (this is not true anymore, [see](RESEARCH.md#interesting-other-connect-ip-related-projects)) Our entire IP tunneling depends on this, vendored in [`third_party/connect-ip-go/`](third_party/connect-ip-go/) with local Cloudflare extensions.
 - [Frida](https://frida.re/) - This was a huge help for dynamic analysis of the official client. I was able to see what was going on in the app in real time and dumping certain values.
 - [frida-interception-and-unpinning](https://github.com/httptoolkit/frida-interception-and-unpinning/tree/4d477da) - Very good at unpinning cert. pinning, so I could explore how API calls were made by the app.
 - [friTap](https://github.com/fkie-cad/friTap) - For being an exceptionally well written and easy to use Frida script that one can use to dump TLS secrets effortlessly.
 - [Go](https://go.dev/) - The Go programming language. I am not a professional developer, but I was able to get this working with Go. It is a great language.
-- [go-socks5](github.com/things-go/go-socks5) - A great SOCKS5 library for Go. Used for the SOCKS5 proxy mode. Taught me a lot about the SOCKS protocol.
+- [go-gost](https://github.com/go-gost/gost) (`go-gost/core` & `go-gost/x`) - Powers the unified `proxy` (`auto` SOCKS5/HTTP), `redirect` (`REDIRECT`/`TPROXY`), `portfw`, and `bypass` split-tunneling frontends.
 - [gvisor](https://gvisor.dev/) - Gvisor is a great tool for running untrusted code in a safe environment. They also implement a complete network stack in userspace. This makes it possible for all proxy modes to run without root and cross-platform.
 - [IDA Free](https://hex-rays.com/ida-free) - Great stuff for dealing with rust binaries. Helped a lot with understanding the official client.
 - [JADX-GUI](https://github.com/skylot/jadx) - Great stuff for dealing with Android APKs. Helped a lot with understanding the official client.
