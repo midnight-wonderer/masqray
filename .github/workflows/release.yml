@@ -11,7 +11,9 @@ jobs:
     name: Build and Release
     runs-on: ubuntu-latest
     permissions:
-      contents: write  # Required for GitHub Releases
+      contents: write      # Required for GitHub Releases
+      id-token: write      # Required for OIDC signing
+      attestations: write  # Required for artifact attestations
 
     steps:
       - name: Checkout Repository
@@ -32,3 +34,8 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Attest Release Artifacts
+        uses: actions/attest@v4
+        with:
+          subject-checksums: ./dist/checksums.txt
