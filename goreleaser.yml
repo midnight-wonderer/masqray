@@ -1,15 +1,7 @@
 project_name: masqray
 version: 2
 builds:
-  - id: android
-    goos:
-      - android
-    goarch:
-      - arm64
-    goarm:
-      - 5
-      - 6
-      - 7
+  - id: masqray
     env:
       - CGO_ENABLED=0
     flags:
@@ -19,106 +11,15 @@ builds:
       - "-X github.com/midnight-wonderer/masqray/cmd.version={{.Tag}}"
       - "-X github.com/midnight-wonderer/masqray/cmd.commit={{.Commit}}"
       - "-X github.com/midnight-wonderer/masqray/cmd.date={{.Date}}"
-  
-  - id: linux-amd64
-    goos:
-      - linux
-    goarch:
-      - amd64
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-    ldflags:
-      - "-s -w"
-      - "-X github.com/midnight-wonderer/masqray/cmd.version={{.Tag}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.commit={{.Commit}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.date={{.Date}}"
-
-  - id: linux-arm
-    goos:
-      - linux
-    goarch:
-      - arm
-    goarm:
-      - 5
-      - 6
-      - 7
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-    ldflags:
-      - "-s -w"
-      - "-X github.com/midnight-wonderer/masqray/cmd.version={{.Tag}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.commit={{.Commit}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.date={{.Date}}"
-
-  - id: linux-arm64
-    goos:
-      - linux
-    goarch:
-      - arm64
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-    ldflags:
-      - "-s -w"
-      - "-X github.com/midnight-wonderer/masqray/cmd.version={{.Tag}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.commit={{.Commit}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.date={{.Date}}"
-
-  - id: linux-mips
-    goos:
-      - linux
-    goarch:
-      - mips
-      - mipsle
-      - mips64
-      - mips64le
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-    ldflags:
-      - "-s -w"
-      - "-X github.com/midnight-wonderer/masqray/cmd.version={{.Tag}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.commit={{.Commit}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.date={{.Date}}"
-
-  - id: windows
-    goos:
-      - windows
-    goarch:
-      - arm64
-      - amd64
-      - "386"
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-    ldflags:
-      - "-s -w"
-      - "-X github.com/midnight-wonderer/masqray/cmd.version={{.Tag}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.commit={{.Commit}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.date={{.Date}}"
-
-  - id: darwin
-    goos:
-      - darwin
-    goarch:
-      - arm64
-      - amd64
-    env:
-      - CGO_ENABLED=0
-    flags:
-      - -trimpath
-    ldflags:
-      - "-s -w"
-      - "-X github.com/midnight-wonderer/masqray/cmd.version={{.Tag}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.commit={{.Commit}}"
-      - "-X github.com/midnight-wonderer/masqray/cmd.date={{.Date}}"
+    targets:
+      - android_arm64
+      - darwin_amd64
+      - darwin_arm64
+      - linux_amd64
+      - linux_arm64
+      - linux_arm_7
+      - windows_amd64
+      - windows_arm64
 
 archives:
   - formats:
