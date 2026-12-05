@@ -63,12 +63,12 @@ var redirectCmd = &cobra.Command{
 			return
 		}
 
-		_, tunDev, tunNet, err := buildNetstackTunnel(cmd, "redirect", alwaysReconnect)
+		opts, tunDev, tunNet, err := buildNetstackTunnel(cmd, "redirect", alwaysReconnect)
 		if err != nil {
 			cmd.Println(err)
 			return
 		}
-		defer func() { _ = tunDev.Close() }()
+		defer opts.shutdown(tunDev, 3*time.Second)
 
 		addr := net.JoinHostPort(bind, port)
 		var server core.ProxyServer
@@ -88,7 +88,7 @@ var redirectCmd = &cobra.Command{
 		}
 
 		log.Printf("Transparent redirect proxy listening on %s (tproxy=%v, udp=%v)", addr, tproxy, enableUDP)
-		if err := server.Start(); err != nil {
+		if err := runProxyServer(opts.ctx, server); err != nil {
 			cmd.Printf("Failed to start redirect proxy: %v\n", err)
 		}
 	},

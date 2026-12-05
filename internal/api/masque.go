@@ -91,12 +91,12 @@ func PrepareTlsConfig(privKey *ecdsa.PrivateKey, peerPubKey *ecdsa.PublicKey, ce
 // ConnectTunnel establishes a Connect-IP tunnel with the provided endpoint.
 // When useHTTP2 is false it dials over QUIC/HTTP3; when true it dials over TCP/HTTP2.
 // Requires modified connect-ip-go for now to support Cloudflare's non RFC compliant implementation.
-func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, connectUri string, endpoint net.Addr, useHTTP2 bool) (*net.UDPConn, *http3.Transport, *connectip.Conn, *http.Response, error) {
+func ConnectTunnel(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, connectUri string, endpoint net.Addr, useHTTP2 bool) (*TunnelSession, error) {
 	return ConnectTunnelWithMark(ctx, tlsConfig, quicConfig, connectUri, endpoint, useHTTP2, 0)
 }
 
 // ConnectTunnelWithMark is like ConnectTunnel, optionally setting SO_MARK on the underlying outbound socket (Linux only).
-func ConnectTunnelWithMark(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, connectUri string, endpoint net.Addr, useHTTP2 bool, socketMark int) (*net.UDPConn, *http3.Transport, *connectip.Conn, *http.Response, error) {
+func ConnectTunnelWithMark(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, connectUri string, endpoint net.Addr, useHTTP2 bool, socketMark int) (*TunnelSession, error) {
 	template := uritemplate.MustNew(connectUri)
 	additionalHeaders := http.Header{
 		"User-Agent": []string{""},
@@ -105,7 +105,7 @@ func ConnectTunnelWithMark(ctx context.Context, tlsConfig *tls.Config, quicConfi
 	if useHTTP2 {
 		h2Endpoint, ok := endpoint.(*net.TCPAddr)
 		if !ok || h2Endpoint == nil {
-			return nil, nil, nil, nil, errors.New("missing HTTP/2 TCP endpoint")
+			return nil, errors.New("missing HTTP/2 TCP endpoint")
 		}
 
 		h2Headers := additionalHeaders.Clone()
@@ -115,55 +115,74 @@ func ConnectTunnelWithMark(ctx context.Context, tlsConfig *tls.Config, quicConfi
 
 		h2Client, err := newHTTP2Client(tlsConfig, h2Endpoint, connectUri, socketMark)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("failed to create HTTP/2 client: %w", err)
+			return nil, fmt.Errorf("failed to create HTTP/2 client: %w", err)
 		}
 
 		ipConn, rsp, err := connectip.DialH2(ctx, h2Client, template, h2Headers)
 		if err != nil {
+			h2Client.CloseIdleConnections()
 			if strings.Contains(err.Error(), "tls: access denied") {
-				return nil, nil, nil, nil, errors.New("login failed! Please double-check if your tls key and cert is enrolled in the Cloudflare Access service")
+				return nil, errors.New("login failed! Please double-check if your tls key and cert is enrolled in the Cloudflare Access service")
 			}
-			return nil, nil, nil, nil, fmt.Errorf("failed to dial connect-ip over HTTP/2: %w", err)
+			return nil, fmt.Errorf("failed to dial connect-ip over HTTP/2: %w", err)
 		}
-		return nil, nil, ipConn, rsp, nil
+
+		session := &TunnelSession{
+			IPConn:   ipConn,
+			Response: rsp,
+		}
+		session.deferClose(func() error {
+			h2Client.CloseIdleConnections()
+			return nil
+		})
+		session.deferClose(ipConn.Close)
+		return session, nil
 	}
 
 	quicEndpoint, ok := endpoint.(*net.UDPAddr)
 	if !ok || quicEndpoint == nil {
-		return nil, nil, nil, nil, errors.New("missing HTTP/3 UDP endpoint")
+		return nil, errors.New("missing HTTP/3 UDP endpoint")
 	}
 
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		udpConn, tr, ipConn, rsp, err := connectTunnelHTTP3(ctx, tlsConfig, quicConfig, template, additionalHeaders, quicEndpoint, socketMark)
+		session, err := connectTunnelHTTP3(ctx, tlsConfig, quicConfig, template, additionalHeaders, quicEndpoint, socketMark)
 		if err == nil {
-			return udpConn, tr, ipConn, rsp, nil
+			return session, nil
 		}
 		if strings.Contains(err.Error(), "tls: access denied") {
-			return nil, nil, nil, nil, errors.New("login failed! Please double-check if your tls key and cert is enrolled in the Cloudflare Access service")
+			return nil, errors.New("login failed! Please double-check if your tls key and cert is enrolled in the Cloudflare Access service")
 		}
 		lastErr = err
 		if !isRetryableHTTP3ConnectFailure(err) {
 			break
 		}
 	}
-	return nil, nil, nil, nil, fmt.Errorf("failed to dial connect-ip: %w", lastErr)
+	return nil, fmt.Errorf("failed to dial connect-ip: %w", lastErr)
 }
 
-func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, template *uritemplate.Template, additionalHeaders http.Header, endpoint *net.UDPAddr, socketMark int) (*net.UDPConn, *http3.Transport, *connectip.Conn, *http.Response, error) {
+func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *quic.Config, template *uritemplate.Template, additionalHeaders http.Header, endpoint *net.UDPAddr, socketMark int) (*TunnelSession, error) {
 	udpConn, err := listenUDPForEndpointWithMark(ctx, endpoint, socketMark)
 	if err != nil {
-		return udpConn, nil, nil, nil, err
+		return nil, err
 	}
+
+	session := &TunnelSession{}
+	session.deferClose(udpConn.Close)
 
 	// without ConnectionIDLength set, backend occasionally throws PROTOCOL_VIOLATION
 	// and that closes our connection
 	qtr := &quic.Transport{Conn: udpConn, ConnectionIDLength: 20}
+	session.deferClose(qtr.Close)
+
 	conn, err := qtr.Dial(ctx, endpoint, tlsConfig, quicConfig)
 	if err != nil {
-		_ = udpConn.Close()
-		return nil, nil, nil, nil, err
+		_ = session.Close()
+		return nil, err
 	}
+	session.deferClose(func() error {
+		return conn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+	})
 
 	tr := &http3.Transport{
 		EnableDatagrams: true,
@@ -176,17 +195,19 @@ func connectTunnelHTTP3(ctx context.Context, tlsConfig *tls.Config, quicConfig *
 		},
 		DisableCompression: true,
 	}
+	session.deferClose(tr.Close)
 
 	hconn := tr.NewClientConn(conn)
 	ipConn, rsp, err := connectip.Dial(ctx, hconn, template, "cf-connect-ip", additionalHeaders, true)
 	if err != nil {
-		_ = tr.Close()
-		_ = conn.CloseWithError(0, "connect-ip dial failed")
-		_ = udpConn.Close()
-		return nil, nil, nil, nil, err
+		_ = session.Close()
+		return nil, err
 	}
 
-	return udpConn, tr, ipConn, rsp, nil
+	session.IPConn = ipConn
+	session.Response = rsp
+	session.deferClose(ipConn.Close)
+	return session, nil
 }
 
 func isRetryableHTTP3ConnectFailure(err error) bool {

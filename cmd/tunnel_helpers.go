@@ -3,15 +3,17 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net/netip"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"github.com/midnight-wonderer/masqray/internal/api"
 	"github.com/midnight-wonderer/masqray/config"
+	"github.com/midnight-wonderer/masqray/core"
 	"github.com/midnight-wonderer/masqray/internal"
+	"github.com/midnight-wonderer/masqray/internal/api"
 	"github.com/spf13/cobra"
 	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/tun/netstack"
@@ -46,6 +48,27 @@ func (o netstackTunnelOptions) shutdown(tunDev tun.Device, grace time.Duration) 
 	case <-o.tunnelDone:
 	case <-time.After(grace):
 	}
+}
+
+// runProxyServer runs server.Start() and closes it when ctx is canceled so callers
+// can flush tunnel/session teardown on SIGINT/SIGTERM instead of blocking until killed.
+func runProxyServer(ctx context.Context, server core.ProxyServer) error {
+	if closer, ok := server.(io.Closer); ok && ctx != nil {
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = closer.Close()
+			case <-done:
+			}
+		}()
+	}
+	err := server.Start()
+	if ctx != nil && ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 func addNetstackTunnelFlags(cmd *cobra.Command, dnsDesc string) {

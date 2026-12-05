@@ -255,7 +255,7 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 		}
 
 		log.Printf("Establishing MASQUE connection to %s", cfg.Endpoint)
-		udpConn, tr, ipConn, rsp, err := ConnectTunnelWithMark(
+		session, err := ConnectTunnelWithMark(
 			ctx,
 			cfg.TLSConfig,
 			internal.DefaultQuicConfig(cfg.KeepalivePeriod, cfg.InitialPacketSize),
@@ -266,34 +266,21 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 		)
 		if err != nil {
 			log.Printf("Failed to connect tunnel: %v", err)
-			if ipConn != nil {
-				_ = ipConn.Close()
-			}
-			if tr != nil {
-				_ = tr.Close()
-			}
-			if udpConn != nil {
-				_ = udpConn.Close()
-			}
+			_ = session.Close()
 			if sleepErr := sleepCtx(ctx, cfg.ReconnectDelay); sleepErr != nil {
 				return
 			}
 			continue
 		}
-		if rsp.StatusCode != 200 {
-			log.Printf("Tunnel connection failed: %s", rsp.Status)
-			_ = ipConn.Close()
-			if tr != nil {
-				_ = tr.Close()
-			}
-			if udpConn != nil {
-				_ = udpConn.Close()
-			}
+		if session.Response.StatusCode != 200 {
+			log.Printf("Tunnel connection failed: %s", session.Response.Status)
+			_ = session.Close()
 			if sleepErr := sleepCtx(ctx, cfg.ReconnectDelay); sleepErr != nil {
 				return
 			}
 			continue
 		}
+		ipConn := session.IPConn
 
 		log.Println("Connected to MASQUE server")
 
@@ -392,7 +379,9 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 		}
 
 		cancelPumps()
-		_ = ipConn.Close()
+		if ipConn != nil {
+			_ = ipConn.Close()
+		}
 
 		done := make(chan struct{})
 		go func() {
@@ -405,12 +394,7 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 			log.Printf("Pump shutdown grace of %s expired; a stale TUN reader may still be parked (readMu will serialize next cycle)", pumpShutdownGrace)
 		}
 
-		if tr != nil {
-			_ = tr.Close()
-		}
-		if udpConn != nil {
-			_ = udpConn.Close()
-		}
+		_ = session.Close()
 		if ctx.Err() != nil {
 			return
 		}

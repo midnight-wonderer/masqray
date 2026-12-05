@@ -98,6 +98,22 @@ func (s *gostProxyServer) Start() error {
 	return err
 }
 
+// Close closes all underlying GOST services so Start returns cleanly.
+func (s *gostProxyServer) Close() error {
+	if s == nil {
+		return nil
+	}
+	var errs []error
+	for _, svc := range s.services {
+		if svc != nil {
+			if err := svc.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func defaultLogger() logger.Logger {
 	return xlogger.NewLogger(xlogger.LevelOption(logger.WarnLevel))
 }

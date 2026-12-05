@@ -58,6 +58,7 @@ type L4Proxy struct {
 
 type l4HTTP3Client struct {
 	udpConn    *net.UDPConn
+	transport  *quic.Transport
 	quicConn   *quic.Conn
 	clientConn *http3.ClientConn
 }
@@ -246,12 +247,14 @@ func (p *L4Proxy) getOrCreateClientConn(ctx context.Context) (*l4HTTP3Client, er
 	qtr := &quic.Transport{Conn: udpConn, ConnectionIDLength: 20}
 	quicConn, err := qtr.Dial(ctx, p.endpoint, p.tlsConfig, p.quicConfig)
 	if err != nil {
+		_ = qtr.Close()
 		_ = udpConn.Close()
 		return nil, err
 	}
 
 	newClient := &l4HTTP3Client{
 		udpConn:    udpConn,
+		transport:  qtr,
 		quicConn:   quicConn,
 		clientConn: (&http3.Transport{}).NewClientConn(quicConn),
 	}
@@ -260,13 +263,27 @@ func (p *L4Proxy) getOrCreateClientConn(ctx context.Context) (*l4HTTP3Client, er
 	if p.client != nil {
 		current := p.client
 		p.connMu.Unlock()
-		closeL4HTTP3(newClient.udpConn, newClient.quicConn)
+		_ = closeL4HTTP3(newClient)
 		return current, nil
 	}
 	p.client = newClient
 	p.connMu.Unlock()
 
 	return newClient, nil
+}
+
+// Close closes the active HTTP/3 QUIC connection, transport, and UDP socket cleanly.
+func (p *L4Proxy) Close() error {
+	if p == nil {
+		return nil
+	}
+
+	p.connMu.Lock()
+	client := p.client
+	p.client = nil
+	p.connMu.Unlock()
+
+	return closeL4HTTP3(client)
 }
 
 func (p *L4Proxy) closeClientConnIfCurrent(expected *l4HTTP3Client) {
@@ -282,16 +299,30 @@ func (p *L4Proxy) closeClientConnIfCurrent(expected *l4HTTP3Client) {
 	p.client = nil
 	p.connMu.Unlock()
 
-	closeL4HTTP3(expected.udpConn, expected.quicConn)
+	_ = closeL4HTTP3(expected)
 }
 
-func closeL4HTTP3(udpConn *net.UDPConn, quicConn *quic.Conn) {
-	if quicConn != nil {
-		_ = quicConn.CloseWithError(0, "")
+func closeL4HTTP3(client *l4HTTP3Client) error {
+	if client == nil {
+		return nil
 	}
-	if udpConn != nil {
-		_ = udpConn.Close()
+	var errs []error
+	if client.quicConn != nil {
+		if err := client.quicConn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), ""); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	if client.transport != nil {
+		if err := client.transport.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if client.udpConn != nil {
+		if err := client.udpConn.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 type l4TCPConn struct {
