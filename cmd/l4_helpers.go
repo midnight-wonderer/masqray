@@ -30,6 +30,7 @@ type l4ProxyOptions struct {
 	systemDNS         bool
 	onConnect         string
 	onDisconnect      string
+	socketMark        int
 }
 
 func buildL4Proxy(cmd *cobra.Command, mode string) (l4ProxyOptions, *api.L4Proxy, error) {
@@ -76,6 +77,9 @@ func buildL4Proxy(cmd *cobra.Command, mode string) (l4ProxyOptions, *api.L4Proxy
 	if opts.localDNS, err = cmd.Flags().GetBool("local-dns"); err != nil {
 		return opts, nil, fmt.Errorf("failed to get local-dns flag: %v", err)
 	}
+	if !cmd.Flags().Changed("local-dns") {
+		opts.localDNS = true
+	}
 	if opts.systemDNS, err = cmd.Flags().GetBool("system-dns"); err != nil {
 		return opts, nil, fmt.Errorf("failed to get system-dns flag: %v", err)
 	}
@@ -84,6 +88,9 @@ func buildL4Proxy(cmd *cobra.Command, mode string) (l4ProxyOptions, *api.L4Proxy
 	}
 	if opts.onDisconnect, err = cmd.Flags().GetString("on-disconnect"); err != nil {
 		return opts, nil, fmt.Errorf("failed to get on-disconnect flag: %v", err)
+	}
+	if opts.socketMark, err = cmd.Flags().GetInt("mark"); err != nil {
+		return opts, nil, fmt.Errorf("failed to get mark flag: %v", err)
 	}
 	if opts.systemDNS && !opts.localDNS {
 		log.Println("Warning: --system-dns only applies with -l; ignoring")
@@ -142,6 +149,7 @@ func buildL4Proxy(cmd *cobra.Command, mode string) (l4ProxyOptions, *api.L4Proxy
 		Endpoint:       endpoint,
 		DNSResolver:    resolver,
 		ResolveLocally: opts.localDNS,
+		SocketMark:     opts.socketMark,
 		OnConnect: func(target string) {
 			env := cloneHookEnv(hookEnv)
 			env["MASQRAY_EVENT"] = "connect"
@@ -214,6 +222,7 @@ func addL4ProxyFlags(cmd *cobra.Command, defaultPort, proxyName string) {
 	cmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
 	cmd.Flags().BoolP("local-dns", "l", true, "Resolve proxy target names locally before opening L4 CONNECT streams (required for hostname targets)")
 	cmd.Flags().Bool("system-dns", false, "Resolve names via the OS (e.g. /etc/resolv.conf) instead of -d")
+	cmd.Flags().Int("mark", 0, "Linux only: Set SO_MARK on outbound MASQUE sockets (for TPROXY/redirect loop prevention)")
 	cmd.Flags().String("on-connect", "", "Path to an executable to run after each successful L4 CONNECT stream (no args; context via MASQRAY_* env vars)")
 	cmd.Flags().String("on-disconnect", "", "Path to an executable to run after each L4 CONNECT stream closes (no args; context via MASQRAY_* env vars)")
 }

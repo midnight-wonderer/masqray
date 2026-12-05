@@ -36,6 +36,7 @@ type L4ProxyConfig struct {
 	OnDisconnect      func(target string)
 	ConnectTimeout    time.Duration
 	ConnectRetryCount int
+	SocketMark        int
 }
 
 // L4Proxy opens one HTTP/3 CONNECT stream for each proxied TCP connection.
@@ -49,6 +50,7 @@ type L4Proxy struct {
 	onDisconnect      func(target string)
 	connectTimeout    time.Duration
 	connectRetryCount int
+	socketMark        int
 	connMu            sync.Mutex
 	client            *l4HTTP3Client
 	dialFn            func(context.Context, string) (*l4TCPConn, error)
@@ -88,6 +90,7 @@ func NewL4Proxy(cfg L4ProxyConfig) (*L4Proxy, error) {
 		onDisconnect:      cfg.OnDisconnect,
 		connectTimeout:    cfg.ConnectTimeout,
 		connectRetryCount: cfg.ConnectRetryCount,
+		socketMark:        cfg.SocketMark,
 	}
 	proxy.dialFn = proxy.dial
 	return proxy, nil
@@ -234,7 +237,7 @@ func (p *L4Proxy) getOrCreateClientConn(ctx context.Context) (*l4HTTP3Client, er
 	}
 	p.connMu.Unlock()
 
-	udpConn, err := listenUDPForEndpoint(p.endpoint)
+	udpConn, err := listenUDPForEndpointWithMark(ctx, p.endpoint, p.socketMark)
 	if err != nil {
 		return nil, err
 	}
@@ -280,13 +283,6 @@ func (p *L4Proxy) closeClientConnIfCurrent(expected *l4HTTP3Client) {
 	p.connMu.Unlock()
 
 	closeL4HTTP3(expected.udpConn, expected.quicConn)
-}
-
-func listenUDPForEndpoint(endpoint *net.UDPAddr) (*net.UDPConn, error) {
-	if endpoint.IP.To4() == nil {
-		return net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv6zero})
-	}
-	return net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero})
 }
 
 func closeL4HTTP3(udpConn *net.UDPConn, quicConn *quic.Conn) {

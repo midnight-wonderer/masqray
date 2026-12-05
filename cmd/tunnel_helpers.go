@@ -40,6 +40,7 @@ func addNetstackTunnelFlags(cmd *cobra.Command, dnsDesc string) {
 	cmd.Flags().DurationP("reconnect-delay", "r", 1*time.Second, "Delay between reconnect attempts")
 	cmd.Flags().Bool("http2", false, "Use HTTP/2 over TCP+TLS instead of HTTP/3 over QUIC."+config.EndpointHelpSuffixH2)
 	cmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
+	cmd.Flags().Int("mark", 0, "Linux only: Set SO_MARK on outbound MASQUE sockets (for TPROXY/redirect loop prevention)")
 	cmd.Flags().String("on-connect", "", "Path to an executable to run after each successful tunnel connect (no args; context via MASQRAY_* env vars)")
 	cmd.Flags().String("on-disconnect", "", "Path to an executable to run after each tunnel disconnect (no args; context via MASQRAY_* env vars)")
 }
@@ -174,6 +175,10 @@ func buildNetstackTunnel(cmd *cobra.Command, mode string, alwaysReconnect bool) 
 	if err != nil {
 		return opts, nil, nil, fmt.Errorf("failed to get on-disconnect flag: %w", err)
 	}
+	socketMark, err := cmd.Flags().GetInt("mark")
+	if err != nil {
+		return opts, nil, nil, fmt.Errorf("failed to get mark flag: %w", err)
+	}
 
 	if cmd.Flags().Lookup("bind") != nil {
 		opts.bind, err = cmd.Flags().GetString("bind")
@@ -219,6 +224,7 @@ func buildNetstackTunnel(cmd *cobra.Command, mode string, alwaysReconnect bool) 
 		ReconnectDelay:    reconnectDelay,
 		AlwaysReconnect:   opts.alwaysReconnect,
 		UseHTTP2:          useHTTP2,
+		SocketMark:        socketMark,
 		OnConnect:         onConnect,
 		OnDisconnect:      onDisconnect,
 		HookEnv: map[string]string{

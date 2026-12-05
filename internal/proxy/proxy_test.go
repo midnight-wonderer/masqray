@@ -1,9 +1,7 @@
 package proxy
 
 import (
-	"bufio"
 	"context"
-	"encoding/base64"
 	"io"
 	"net"
 	"net/http"
@@ -11,12 +9,13 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/midnight-wonderer/masqray/internal/api"
 	"github.com/midnight-wonderer/masqray/core"
 	"github.com/midnight-wonderer/masqray/internal"
+	"github.com/midnight-wonderer/masqray/internal/api"
 )
 
 func TestNewL4DialerRejectsUDP(t *testing.T) {
@@ -40,13 +39,13 @@ func TestSingleUserAuth(t *testing.T) {
 	}
 }
 
-func TestHTTPProxyAuthForwardAndBypass(t *testing.T) {
+func TestProxyAutoHTTPAndSOCKS5(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("hello from upstream"))
 	}))
 	defer upstream.Close()
 
-	srv, err := NewHTTPProxyServer(HTTPProxyConfig{
+	srv, err := NewProxyServer(ProxyConfig{
 		Addr:     "127.0.0.1:0",
 		Username: "alice",
 		Password: "secret",
@@ -54,22 +53,17 @@ func TestHTTPProxyAuthForwardAndBypass(t *testing.T) {
 			var d net.Dialer
 			return d.DialContext(ctx, network, addr)
 		}),
-		Bypass: []string{"blocked.example"},
+		TCPOnly: true,
 	})
 	if err != nil {
-		t.Fatalf("NewHTTPProxyServer: %v", err)
+		t.Fatalf("NewProxyServer: %v", err)
 	}
 
 	gp := srv.(*gostProxyServer)
 	defer func() { _ = gp.services[0].Close() }()
 	go func() { _ = srv.Start() }()
 
-	proxyURL, err := url.Parse("http://alice:secret@" + gp.services[0].Addr().String())
-	if err != nil {
-		t.Fatalf("url.Parse: %v", err)
-	}
-
-	// Unauthenticated request should fail with 407.
+	// 1. Unauthenticated HTTP request should fail with 407.
 	unauthClient := &http.Client{
 		Transport: &http.Transport{
 			Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: gp.services[0].Addr().String()}),
@@ -84,7 +78,8 @@ func TestHTTPProxyAuthForwardAndBypass(t *testing.T) {
 		t.Fatalf("expected 407, got %d", resp.StatusCode)
 	}
 
-	// Authenticated request should succeed through Dialer.
+	// 2. Authenticated HTTP request on the same port should succeed.
+	proxyURL, _ := url.Parse("http://alice:secret@" + gp.services[0].Addr().String())
 	authClient := &http.Client{
 		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
 	}
@@ -98,74 +93,38 @@ func TestHTTPProxyAuthForwardAndBypass(t *testing.T) {
 		t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, string(body))
 	}
 
-	// Bypassed domain should be rejected with 403.
-	rawConn, err := net.Dial("tcp", gp.services[0].Addr().String())
-	if err != nil {
-		t.Fatalf("net.Dial proxy: %v", err)
-	}
-	defer func() { _ = rawConn.Close() }()
-	creds := base64.StdEncoding.EncodeToString([]byte("alice:secret"))
-	_, _ = io.WriteString(rawConn, "CONNECT blocked.example:443 HTTP/1.1\r\nHost: blocked.example:443\r\nProxy-Authorization: Basic "+creds+"\r\n\r\n")
-	statusLine, err := bufio.NewReader(rawConn).ReadString('\n')
-	if err != nil {
-		t.Fatalf("ReadString: %v", err)
-	}
-	if !strings.Contains(statusLine, "403") {
-		t.Fatalf("expected 403 for bypassed host, got %q", statusLine)
-	}
-}
-
-func TestSOCKS5ConnectTCP(t *testing.T) {
-	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("net.Listen: %v", err)
-	}
-	defer func() { _ = echoLn.Close() }()
-	go func() {
-		for {
-			c, err := echoLn.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer func() { _ = c.Close() }()
-				_, _ = io.Copy(c, c)
-			}(c)
-		}
-	}()
-
-	srv, err := NewSOCKS5Server(SOCKS5Config{
-		Addr: "127.0.0.1:0",
-		Dialer: core.StreamDialerFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, network, addr)
-		}),
-		TCPOnly: true,
-	})
-	if err != nil {
-		t.Fatalf("NewSOCKS5Server: %v", err)
-	}
-	gp := srv.(*gostProxyServer)
-	defer func() { _ = gp.services[0].Close() }()
-	go func() { _ = srv.Start() }()
-
+	// 3. Authenticated SOCKS5 CONNECT on the exact same port should also succeed.
 	c, err := net.DialTimeout("tcp", gp.services[0].Addr().String(), 2*time.Second)
 	if err != nil {
 		t.Fatalf("dial socks5: %v", err)
 	}
 	defer func() { _ = c.Close() }()
 
-	// Greeting: VER=5, NMETHODS=1, NOAUTH=0.
-	_, _ = c.Write([]byte{0x05, 0x01, 0x00})
+	// Greeting: VER=5, NMETHODS=1, USERPASS=2.
+	_, _ = c.Write([]byte{0x05, 0x01, 0x02})
 	var methodResp [2]byte
 	if _, err := io.ReadFull(c, methodResp[:]); err != nil {
 		t.Fatalf("read method: %v", err)
 	}
-	if methodResp != [2]byte{0x05, 0x00} {
+	if methodResp != [2]byte{0x05, 0x02} {
 		t.Fatalf("unexpected method reply: %v", methodResp)
 	}
 
-	ap := netip.MustParseAddrPort(echoLn.Addr().String())
+	// UserPass auth: VER=1, ULEN=5 "alice", PLEN=6 "secret".
+	authReq := append([]byte{0x01, 0x05}, []byte("alice")...)
+	authReq = append(authReq, 0x06)
+	authReq = append(authReq, []byte("secret")...)
+	_, _ = c.Write(authReq)
+	var authResp [2]byte
+	if _, err := io.ReadFull(c, authResp[:]); err != nil {
+		t.Fatalf("read auth reply: %v", err)
+	}
+	if authResp != [2]byte{0x01, 0x00} {
+		t.Fatalf("unexpected auth reply: %v", authResp)
+	}
+
+	u, _ := url.Parse(upstream.URL)
+	ap := netip.MustParseAddrPort(u.Host)
 	ip4 := ap.Addr().As4()
 	req := []byte{
 		0x05, 0x01, 0x00, 0x01,
@@ -181,14 +140,47 @@ func TestSOCKS5ConnectTCP(t *testing.T) {
 	if connResp[1] != 0x00 {
 		t.Fatalf("expected SOCKS5 success reply, got %d", connResp[1])
 	}
+}
 
-	_, _ = c.Write([]byte("ping"))
-	var out [4]byte
-	if _, err := io.ReadFull(c, out[:]); err != nil {
-		t.Fatalf("read echo: %v", err)
+func TestSplitTunnelBypassDialsDirect(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("direct ok"))
+	}))
+	defer upstream.Close()
+
+	var warpDialCount atomic.Int32
+	srv, err := NewProxyServer(ProxyConfig{
+		Addr:  "127.0.0.1:0",
+		Proto: "http",
+		Dialer: core.StreamDialerFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			warpDialCount.Add(1)
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		}),
+		Bypass: []string{"127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatalf("NewProxyServer: %v", err)
 	}
-	if string(out[:]) != "ping" {
-		t.Fatalf("expected ping, got %q", string(out[:]))
+	gp := srv.(*gostProxyServer)
+	defer func() { _ = gp.services[0].Close() }()
+	go func() { _ = srv.Start() }()
+
+	proxyURL, _ := url.Parse("http://" + gp.services[0].Addr().String())
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+	}
+	resp, err := client.Get(upstream.URL)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "direct ok" {
+		t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, string(body))
+	}
+	if got := warpDialCount.Load(); got != 0 {
+		t.Fatalf("expected bypassed request to dial direct without hitting WARP dialer, got warpDialCount=%d", got)
 	}
 }
 
@@ -212,7 +204,7 @@ func TestUDPPacketConnRelayAndTimeout(t *testing.T) {
 	pc := newUDPPacketConn(core.StreamDialerFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
-	}), 2*time.Second)
+	}), nil, 2*time.Second)
 	defer func() { _ = pc.Close() }()
 
 	if _, err := pc.WriteTo([]byte("hello-udp"), udpLn.LocalAddr()); err != nil {

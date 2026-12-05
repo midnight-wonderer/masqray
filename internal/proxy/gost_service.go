@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -20,6 +19,7 @@ import (
 	md "github.com/go-gost/core/metadata"
 	gostservice "github.com/go-gost/core/service"
 	xbypass "github.com/go-gost/x/bypass"
+	autohandler "github.com/go-gost/x/handler/auto"
 	"github.com/go-gost/x/handler/forward/local"
 	httphandler "github.com/go-gost/x/handler/http"
 	redtcp "github.com/go-gost/x/handler/redirect/tcp"
@@ -33,29 +33,20 @@ import (
 	xservice "github.com/go-gost/x/service"
 )
 
-// SOCKS5Config configures a GOST-backed SOCKS5 proxy server.
-type SOCKS5Config struct {
-	Addr       string
-	Username   string
-	Password   string
-	Resolver   core.DNSResolver
-	Dialer     core.StreamDialer
-	LocalDNS   bool
-	TCPOnly    bool
-	TCPTimeout time.Duration
-	UDPTimeout time.Duration
-	Bypass     []string
-}
-
-// HTTPProxyConfig configures a GOST-backed HTTP/HTTPS proxy server.
-type HTTPProxyConfig struct {
-	Addr     string
-	Username string
-	Password string
-	Dialer   core.StreamDialer
-	// Resolver optionally resolves hostnames before dialing. If nil, hostnames pass to Dialer unchanged.
-	Resolver *net.Resolver
-	Bypass   []string
+// ProxyConfig configures a unified GOST-backed proxy server (auto/socks5/http).
+type ProxyConfig struct {
+	Addr        string
+	Proto       string // "auto" (default), "socks5", or "http"
+	Username    string
+	Password    string
+	Dialer      core.StreamDialer
+	DNSResolver core.DNSResolver
+	NetResolver *net.Resolver
+	LocalDNS    bool
+	TCPOnly     bool
+	TCPTimeout  time.Duration
+	UDPTimeout  time.Duration
+	Bypass      []string
 }
 
 // PortForwardConfig configures local (-L) and remote (-R) TCP port forwarding.
@@ -121,27 +112,29 @@ func newBypass(patterns []string, log logger.Logger) bypass.Bypass {
 	)
 }
 
-// NewSOCKS5Server builds a GOST-backed SOCKS5 server satisfying core.ProxyServer.
-func NewSOCKS5Server(cfg SOCKS5Config) (core.ProxyServer, error) {
+// NewProxyServer builds a GOST-backed proxy server (auto-detecting HTTP + SOCKS5 by default).
+func NewProxyServer(cfg ProxyConfig) (core.ProxyServer, error) {
 	if cfg.Dialer == nil {
-		return nil, errors.New("socks5: Dialer is required")
+		return nil, errors.New("proxy: Dialer is required")
 	}
-	if cfg.LocalDNS && cfg.Resolver == nil {
-		return nil, errors.New("socks5: Resolver is required when LocalDNS is enabled")
+
+	proto := cfg.Proto
+	if proto == "" {
+		proto = "auto"
 	}
 
 	log := defaultLogger()
 	var dnsRes core.DNSResolver
 	if cfg.LocalDNS {
-		dnsRes = cfg.Resolver
+		dnsRes = cfg.DNSResolver
 	}
-	router := newGostRouter(cfg.Dialer, dnsRes, nil, cfg.UDPTimeout, log)
-	auther := newSingleUserAuth(cfg.Username, cfg.Password)
 	bp := newBypass(cfg.Bypass, log)
+	router := newGostRouter(cfg.Dialer, dnsRes, cfg.NetResolver, bp, cfg.UDPTimeout, log)
+	auther := newSingleUserAuth(cfg.Username, cfg.Password)
 
 	ln := tcplistener.NewListener(
 		listener.AddrOption(cfg.Addr),
-		listener.ServiceOption("socks5"),
+		listener.ServiceOption(proto),
 		listener.RouterOption(router),
 		listener.LoggerOption(log),
 	)
@@ -149,66 +142,42 @@ func NewSOCKS5Server(cfg SOCKS5Config) (core.ProxyServer, error) {
 		return nil, err
 	}
 
-	h := socksv5.NewHandler(
-		handler.ServiceOption("socks5"),
+	hOpts := []handler.Option{
+		handler.ServiceOption(proto),
 		handler.RouterOption(router),
 		handler.AutherOption(auther),
-		handler.BypassOption(bp),
 		handler.LoggerOption(log),
-	)
+	}
+
+	var h handler.Handler
 	hMeta := map[string]any{
-		"udp":           !cfg.TCPOnly,
-		"udpBufferSize": maxUDPPacketSize,
-		"notls":         true,
+		"udp":            !cfg.TCPOnly,
+		"udpBufferSize":  maxUDPPacketSize,
+		"notls":          true,
+		"authBasicRealm": "Proxy",
 	}
 	if cfg.TCPTimeout > 0 {
 		hMeta["readTimeout"] = cfg.TCPTimeout
 	}
+
+	switch proto {
+	case "auto":
+		h = autohandler.NewHandler(hOpts...)
+	case "socks5":
+		h = socksv5.NewHandler(hOpts...)
+	case "http":
+		h = httphandler.NewHandler(hOpts...)
+	default:
+		_ = ln.Close()
+		return nil, fmt.Errorf("proxy: unsupported protocol %q (expected auto, socks5, or http)", proto)
+	}
+
 	if err := h.Init(xmetadata.NewMetadata(hMeta)); err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
 
-	svc := xservice.NewService("socks5", ln, h, xservice.LoggerOption(log))
-	return &gostProxyServer{services: []gostservice.Service{svc}}, nil
-}
-
-// NewHTTPProxyServer builds a GOST-backed HTTP/CONNECT proxy server satisfying core.ProxyServer.
-func NewHTTPProxyServer(cfg HTTPProxyConfig) (core.ProxyServer, error) {
-	if cfg.Dialer == nil {
-		return nil, errors.New("http proxy: Dialer is required")
-	}
-
-	log := defaultLogger()
-	router := newGostRouter(cfg.Dialer, nil, cfg.Resolver, 0, log)
-	auther := newSingleUserAuth(cfg.Username, cfg.Password)
-	bp := newBypass(cfg.Bypass, log)
-
-	ln := tcplistener.NewListener(
-		listener.AddrOption(cfg.Addr),
-		listener.ServiceOption("http"),
-		listener.RouterOption(router),
-		listener.LoggerOption(log),
-	)
-	if err := ln.Init(xmetadata.NewMetadata(nil)); err != nil {
-		return nil, err
-	}
-
-	h := httphandler.NewHandler(
-		handler.ServiceOption("http"),
-		handler.RouterOption(router),
-		handler.AutherOption(auther),
-		handler.BypassOption(bp),
-		handler.LoggerOption(log),
-	)
-	if err := h.Init(xmetadata.NewMetadata(map[string]any{
-		"authBasicRealm": "Proxy",
-	})); err != nil {
-		_ = ln.Close()
-		return nil, err
-	}
-
-	svc := xservice.NewService("http", ln, h, xservice.LoggerOption(log))
+	svc := xservice.NewService(proto, ln, h, xservice.LoggerOption(log))
 	return &gostProxyServer{services: []gostservice.Service{svc}}, nil
 }
 
@@ -222,12 +191,8 @@ func NewPortForwarder(cfg PortForwardConfig) (core.ProxyServer, error) {
 	}
 
 	log := defaultLogger()
-	localRouter := newGostRouter(cfg.Dialer, nil, nil, 0, log)
-	hostDialer := core.StreamDialerFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, network, addr)
-	})
-	remoteRouter := newGostRouter(hostDialer, nil, nil, 0, log)
+	localRouter := newGostRouter(cfg.Dialer, nil, nil, nil, 0, log)
+	remoteRouter := newGostRouter(directHostDialer, nil, nil, nil, 0, log)
 
 	var services []gostservice.Service
 	closeAll := func() {
@@ -311,8 +276,8 @@ func NewRedirectServer(cfg RedirectConfig) (core.ProxyServer, error) {
 	}
 
 	log := defaultLogger()
-	router := newGostRouter(cfg.Dialer, nil, nil, cfg.UDPTTL, log)
 	bp := newBypass(cfg.Bypass, log)
+	router := newGostRouter(cfg.Dialer, nil, nil, bp, cfg.UDPTTL, log)
 
 	var services []gostservice.Service
 	closeAll := func() {
@@ -347,7 +312,6 @@ func NewRedirectServer(cfg RedirectConfig) (core.ProxyServer, error) {
 	tcpHandler := redtcp.NewHandler(
 		handler.ServiceOption("redirect-tcp"),
 		handler.RouterOption(router),
-		handler.BypassOption(bp),
 		handler.LoggerOption(log),
 	)
 	if err := tcpHandler.Init(xmetadata.NewMetadata(tcpMeta)); err != nil {
@@ -377,7 +341,6 @@ func NewRedirectServer(cfg RedirectConfig) (core.ProxyServer, error) {
 		udpHandler := redudp.NewHandler(
 			handler.ServiceOption("redirect-udp"),
 			handler.RouterOption(router),
-			handler.BypassOption(bp),
 			handler.LoggerOption(log),
 		)
 		udpMeta := map[string]any{}

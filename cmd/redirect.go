@@ -102,7 +102,7 @@ func init() {
 	redirectCmd.Flags().Duration("udp-ttl", 30*time.Second, "Idle TTL for transparent UDP sessions")
 	redirectCmd.Flags().Bool("sniffing", false, "Sniff HTTP Host / TLS SNI / QUIC SNI for domain-based --bypass rules")
 	redirectCmd.Flags().Duration("sniffing-timeout", 500*time.Millisecond, "Timeout for initial protocol sniffing")
-	redirectCmd.Flags().StringArray("bypass", nil, "CIDR, IP, or domain patterns to drop/bypass before dialing WARP")
+	redirectCmd.Flags().StringArray("bypass", nil, "CIDR, IP, or domain patterns to split-tunnel directly over the host network")
 	redirectCmd.Flags().Bool("always-reconnect", false, "Always reconnect after tunnel loss, even when idle")
 	addNetstackTunnelFlags(redirectCmd, "DNS servers for the tunnel stack")
 	rootCmd.AddCommand(redirectCmd)

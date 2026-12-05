@@ -5,6 +5,7 @@ go 1.27.3
 require (
 	github.com/go-gost/core v0.6.1
 	github.com/go-gost/x v0.34.1
+	github.com/go-ruby-strscan/strscan v0.0.0-20261120141222-a5a0c3d58cee
 	github.com/quic-go/connect-ip-go v0.8.0
 	github.com/quic-go/quic-go v0.66.0
 	github.com/songgao/water v0.0.0-20200317203138-2b4b6d7c09d8
@@ -12,6 +13,7 @@ require (
 	github.com/vishvananda/netlink v1.3.1
 	github.com/yosida95/uritemplate/v3 v3.0.2
 	golang.org/x/net v0.63.0
+	golang.org/x/sys v0.50.0
 	golang.zx2c4.com/wireguard v0.0.0-20261024220952-b3bc704ef0ee
 	gvisor.dev/gvisor v0.0.0-20261205031818-73bd55c34555
 )
@@ -24,6 +26,7 @@ require (
 	github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f // indirect
 	github.com/dunglas/httpsfv v1.1.2 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
+	github.com/go-gost/gosocks4 v0.1.0 // indirect
 	github.com/go-gost/gosocks5 v0.5.1 // indirect
 	github.com/go-gost/quic-dissector v0.1.0 // indirect
 	github.com/go-gost/tls-dissector v0.3.1 // indirect
@@ -31,7 +34,6 @@ require (
 	github.com/go-redis/redis/v8 v8.11.5 // indirect
 	github.com/go-regexp/engine v0.4.1 // indirect
 	github.com/go-ruby-regexp/regexp v0.2.1 // indirect
-	github.com/go-ruby-strscan/strscan v0.0.0-20261120141222-a5a0c3d58cee // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/gobwas/glob v0.2.3 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
@@ -79,7 +81,6 @@ require (
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/exp v0.0.0-20261204235906-32bfc6760be1 // indirect
-	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect

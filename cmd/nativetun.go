@@ -178,6 +178,11 @@ var nativeTunCmd = &cobra.Command{
 			cmd.Printf("Failed to get on-disconnect flag: %v\n", err)
 			return
 		}
+		socketMark, err := cmd.Flags().GetInt("mark")
+		if err != nil {
+			cmd.Printf("Failed to get mark flag: %v\n", err)
+			return
+		}
 
 		t := &tunDevice{
 			name:     interfaceName,
@@ -213,6 +218,7 @@ var nativeTunCmd = &cobra.Command{
 			ReconnectDelay:    reconnectDelay,
 			AlwaysReconnect:   alwaysReconnect,
 			UseHTTP2:          useHTTP2,
+			SocketMark:        socketMark,
 			OnConnect:         onConnect,
 			OnDisconnect:      onDisconnect,
 			HookEnv:           hookEnv,
@@ -240,6 +246,7 @@ func init() {
 	nativeTunCmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
 	nativeTunCmd.Flags().StringP("interface-name", "n", "", "Custom interface name for the TUN interface")
 	nativeTunCmd.Flags().Bool("persist", false, "Linux only: Keep the TUN interface after exit")
+	nativeTunCmd.Flags().Int("mark", 0, "Linux only: Set SO_MARK on outbound MASQUE sockets")
 	nativeTunCmd.Flags().String("on-connect", "", "Path to an executable to run after each successful tunnel connect (no args; context via MASQRAY_* env vars)")
 	nativeTunCmd.Flags().String("on-disconnect", "", "Path to an executable to run after each tunnel disconnect (no args; context via MASQRAY_* env vars)")
 	rootCmd.AddCommand(nativeTunCmd)

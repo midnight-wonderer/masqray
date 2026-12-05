@@ -11,6 +11,7 @@ import (
 
 	"github.com/midnight-wonderer/masqray/core"
 	"github.com/go-gost/core/auth"
+	"github.com/go-gost/core/bypass"
 	"github.com/go-gost/core/chain"
 	"github.com/go-gost/core/hop"
 	"github.com/go-gost/core/logger"
@@ -32,13 +33,19 @@ var udpReadBufPool = sync.Pool{
 	},
 }
 
-func newGostRouter(dialer core.StreamDialer, dnsResolver core.DNSResolver, netResolver *net.Resolver, udpTimeout time.Duration, log logger.Logger) chain.Router {
+var directHostDialer core.StreamDialer = core.StreamDialerFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, network, addr)
+})
+
+func newGostRouter(dialer core.StreamDialer, dnsResolver core.DNSResolver, netResolver *net.Resolver, bp bypass.Bypass, udpTimeout time.Duration, log logger.Logger) chain.Router {
 	if log == nil {
 		log = xlogger.Nop()
 	}
 	opts := []chain.RouterOption{
 		chain.ChainRouterOption(&streamChainer{
 			dialer:     dialer,
+			bypass:     bp,
 			udpTimeout: udpTimeout,
 		}),
 		chain.LoggerRouterOption(log),
@@ -53,24 +60,52 @@ func newGostRouter(dialer core.StreamDialer, dnsResolver core.DNSResolver, netRe
 
 type streamChainer struct {
 	dialer     core.StreamDialer
+	bypass     bypass.Bypass
 	udpTimeout time.Duration
 }
 
-func (c *streamChainer) Route(_ context.Context, _, _ string, _ ...chain.RouteOption) chain.Route {
+func (c *streamChainer) Route(ctx context.Context, network, address string, opts ...chain.RouteOption) chain.Route {
+	var routeOpts chain.RouteOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&routeOpts)
+		}
+	}
+	if c.shouldBypass(ctx, network, address, routeOpts.Host) {
+		return &streamRoute{
+			dialer:     directHostDialer,
+			udpTimeout: c.udpTimeout,
+		}
+	}
 	return &streamRoute{
 		dialer:     c.dialer,
+		bypass:     c.bypass,
 		udpTimeout: c.udpTimeout,
 	}
 }
 
+func (c *streamChainer) shouldBypass(ctx context.Context, network, address, host string) bool {
+	if c.bypass == nil {
+		return false
+	}
+	if address != "" && c.bypass.Contains(ctx, network, address) {
+		return true
+	}
+	if host != "" && host != address && c.bypass.Contains(ctx, network, host) {
+		return true
+	}
+	return false
+}
+
 type streamRoute struct {
 	dialer     core.StreamDialer
+	bypass     bypass.Bypass
 	udpTimeout time.Duration
 }
 
 func (r *streamRoute) Dial(ctx context.Context, network, address string, _ ...chain.DialOption) (net.Conn, error) {
 	if address == "" && isUDPNetwork(network) {
-		return newUDPPacketConn(r.dialer, r.udpTimeout), nil
+		return newUDPPacketConn(r.dialer, r.bypass, r.udpTimeout), nil
 	}
 	return r.dialer.DialContext(ctx, network, address)
 }
@@ -149,6 +184,7 @@ type udpPacket struct {
 // bounded concurrency, pooled read buffers, and per-flow idle timeouts.
 type udpPacketConn struct {
 	dialer     core.StreamDialer
+	bypass     bypass.Bypass
 	udpTimeout time.Duration
 
 	mu        sync.Mutex
@@ -163,9 +199,10 @@ type udpPacketConn struct {
 	readDeadline time.Time
 }
 
-func newUDPPacketConn(dialer core.StreamDialer, udpTimeout time.Duration) *udpPacketConn {
+func newUDPPacketConn(dialer core.StreamDialer, bp bypass.Bypass, udpTimeout time.Duration) *udpPacketConn {
 	return &udpPacketConn{
 		dialer:     dialer,
+		bypass:     bp,
 		udpTimeout: udpTimeout,
 		flows:      make(map[string]net.Conn),
 		closeCh:    make(chan struct{}),
@@ -238,7 +275,11 @@ func (c *udpPacketConn) getOrDialFlow(target string, addr net.Addr) (net.Conn, e
 	}
 	c.mu.Unlock()
 
-	rc, err := c.dialer.DialContext(context.Background(), "udp", target)
+	dialer := c.dialer
+	if c.bypass != nil && c.bypass.Contains(context.Background(), "udp", target) {
+		dialer = directHostDialer
+	}
+	rc, err := dialer.DialContext(context.Background(), "udp", target)
 	if err != nil {
 		return nil, err
 	}
