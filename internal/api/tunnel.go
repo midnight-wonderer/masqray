@@ -377,8 +377,12 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 			}
 		}()
 
-		err = <-errChan
-		log.Printf("Tunnel connection lost: %v. Reconnecting...", err)
+		select {
+		case err = <-errChan:
+			log.Printf("Tunnel connection lost: %v. Reconnecting...", err)
+		case <-ctx.Done():
+			log.Println("Shutting down MASQUE tunnel...")
+		}
 
 		if cfg.OnDisconnect != "" {
 			env := cloneHookEnv(cfg.HookEnv)
@@ -406,6 +410,9 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 		}
 		if udpConn != nil {
 			_ = udpConn.Close()
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		if sleepErr := sleepCtx(ctx, cfg.ReconnectDelay); sleepErr != nil {
 			return

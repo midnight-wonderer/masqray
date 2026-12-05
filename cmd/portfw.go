@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"context"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/midnight-wonderer/masqray/config"
 	"github.com/midnight-wonderer/masqray/core"
@@ -82,12 +84,12 @@ var portFwCmd = &cobra.Command{
 			alwaysReconnect = !dontAlwaysReconnect
 		}
 
-		_, tunDev, tunNet, err := buildNetstackTunnel(cmd, "portfw", alwaysReconnect)
+		opts, tunDev, tunNet, err := buildNetstackTunnel(cmd, "portfw", alwaysReconnect)
 		if err != nil {
 			cmd.Println(err)
 			return
 		}
-		defer func() { _ = tunDev.Close() }()
+		defer opts.shutdown(tunDev, 3*time.Second)
 
 		log.Printf("Virtual tunnel created, forwarding ports")
 
@@ -109,26 +111,63 @@ var portFwCmd = &cobra.Command{
 		}()
 
 		// One packet must be sent in order to listen for incoming packets;
-		// a ping may suffice as well, but we use a simple GET request.
+		// retry with timeout in case the tunnel is still warming up or handing off.
 		client := &http.Client{
+			Timeout: 5 * time.Second,
 			Transport: &http.Transport{
 				DialContext: tunNet.DialContext,
 			},
 		}
-		resp, err := client.Get("https://cloudflareok.com/test")
-		if err != nil {
-			cmd.Printf("Failed to make request to cloudflare.com: %v\n", err)
-			return
-		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != 204 {
-			cmd.Printf("Failed to make request to cloudflare.com: %s\n", resp.Status)
+		if err := warmupTunnel(opts.ctx, client); err != nil {
+			if opts.ctx.Err() == nil {
+				cmd.Printf("Failed to make request to cloudflare.com: %v\n", err)
+			}
 			return
 		}
 		log.Println("Successfully connected to Cloudflare")
 
-		select {}
+		<-opts.ctx.Done()
 	},
+}
+
+func warmupTunnel(ctx context.Context, client *http.Client) error {
+	backoff := time.Second
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://cloudflareok.com/test", nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusNoContent {
+				return nil
+			}
+			err = &warmupStatusError{status: resp.Status}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		log.Printf("Warmup request failed (%v); retrying in %s...", err, backoff)
+		t := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+		if backoff < 5*time.Second {
+			backoff += time.Second
+		}
+	}
+}
+
+type warmupStatusError struct {
+	status string
+}
+
+func (e *warmupStatusError) Error() string {
+	return e.status
 }
 
 func init() {

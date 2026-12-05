@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/midnight-wonderer/masqray/internal/api"
@@ -25,6 +27,25 @@ type netstackTunnelOptions struct {
 	localDNS        bool
 	systemDNS       bool
 	alwaysReconnect bool
+	ctx             context.Context
+	stop            context.CancelFunc
+	tunnelDone      chan struct{}
+}
+
+func (o netstackTunnelOptions) shutdown(tunDev tun.Device, grace time.Duration) {
+	if o.stop != nil {
+		o.stop()
+	}
+	if tunDev != nil {
+		_ = tunDev.Close()
+	}
+	if o.tunnelDone == nil {
+		return
+	}
+	select {
+	case <-o.tunnelDone:
+	case <-time.After(grace):
+	}
 }
 
 func addNetstackTunnelFlags(cmd *cobra.Command, dnsDesc string) {
@@ -214,25 +235,33 @@ func buildNetstackTunnel(cmd *cobra.Command, mode string, alwaysReconnect bool) 
 		return opts, nil, nil, fmt.Errorf("failed to create virtual TUN device: %w", err)
 	}
 
-	go api.MaintainTunnel(context.Background(), api.MaintainTunnelConfig{
-		TLSConfig:         tlsConfig,
-		KeepalivePeriod:   keepalivePeriod,
-		InitialPacketSize: initialPacketSize,
-		Endpoint:          endpoint,
-		Device:            api.NewNetstackAdapter(tunDev),
-		MTU:               mtu,
-		ReconnectDelay:    reconnectDelay,
-		AlwaysReconnect:   opts.alwaysReconnect,
-		UseHTTP2:          useHTTP2,
-		SocketMark:        socketMark,
-		OnConnect:         onConnect,
-		OnDisconnect:      onDisconnect,
-		HookEnv: map[string]string{
-			"MASQRAY_MODE": mode,
-			"MASQRAY_IPV4": config.AppConfig.IPv4,
-			"MASQRAY_IPV6": config.AppConfig.IPv6,
-		},
-	})
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	opts.ctx = ctx
+	opts.stop = stop
+	opts.tunnelDone = make(chan struct{})
+
+	go func() {
+		defer close(opts.tunnelDone)
+		api.MaintainTunnel(ctx, api.MaintainTunnelConfig{
+			TLSConfig:         tlsConfig,
+			KeepalivePeriod:   keepalivePeriod,
+			InitialPacketSize: initialPacketSize,
+			Endpoint:          endpoint,
+			Device:            api.NewNetstackAdapter(tunDev),
+			MTU:               mtu,
+			ReconnectDelay:    reconnectDelay,
+			AlwaysReconnect:   opts.alwaysReconnect,
+			UseHTTP2:          useHTTP2,
+			SocketMark:        socketMark,
+			OnConnect:         onConnect,
+			OnDisconnect:      onDisconnect,
+			HookEnv: map[string]string{
+				"MASQRAY_MODE": mode,
+				"MASQRAY_IPV4": config.AppConfig.IPv4,
+				"MASQRAY_IPV6": config.AppConfig.IPv6,
+			},
+		})
+	}()
 
 	return opts, tunDev, tunNet, nil
 }

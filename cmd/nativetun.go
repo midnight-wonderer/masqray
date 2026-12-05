@@ -3,6 +3,8 @@ package cmd
 import (
 	"context"
 	"log"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/midnight-wonderer/masqray/internal/api"
@@ -208,25 +210,36 @@ var nativeTunCmd = &cobra.Command{
 			"MASQRAY_IPV6":  config.AppConfig.IPv6,
 		}
 
-		go api.MaintainTunnel(context.Background(), api.MaintainTunnelConfig{
-			TLSConfig:         tlsConfig,
-			KeepalivePeriod:   keepalivePeriod,
-			InitialPacketSize: initialPacketSize,
-			Endpoint:          endpoint,
-			Device:            dev,
-			MTU:               mtu,
-			ReconnectDelay:    reconnectDelay,
-			AlwaysReconnect:   alwaysReconnect,
-			UseHTTP2:          useHTTP2,
-			SocketMark:        socketMark,
-			OnConnect:         onConnect,
-			OnDisconnect:      onDisconnect,
-			HookEnv:           hookEnv,
-		})
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+
+		tunnelDone := make(chan struct{})
+		go func() {
+			defer close(tunnelDone)
+			api.MaintainTunnel(ctx, api.MaintainTunnelConfig{
+				TLSConfig:         tlsConfig,
+				KeepalivePeriod:   keepalivePeriod,
+				InitialPacketSize: initialPacketSize,
+				Endpoint:          endpoint,
+				Device:            dev,
+				MTU:               mtu,
+				ReconnectDelay:    reconnectDelay,
+				AlwaysReconnect:   alwaysReconnect,
+				UseHTTP2:          useHTTP2,
+				SocketMark:        socketMark,
+				OnConnect:         onConnect,
+				OnDisconnect:      onDisconnect,
+				HookEnv:           hookEnv,
+			})
+		}()
 
 		log.Println("Tunnel established, you may now set up routing and DNS")
 
-		select {}
+		<-ctx.Done()
+		select {
+		case <-tunnelDone:
+		case <-time.After(3 * time.Second):
+		}
 	},
 }
 
