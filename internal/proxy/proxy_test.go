@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-gost/core/listener"
 	"github.com/midnight-wonderer/masqray/core"
 	"github.com/midnight-wonderer/masqray/internal"
 	"github.com/midnight-wonderer/masqray/internal/api"
@@ -231,5 +233,33 @@ func TestPortForwarderValidation(t *testing.T) {
 		Remote: []internal.PortMapping{{BindAddress: "100.96.0.2", LocalPort: 8080, RemoteIP: "127.0.0.1", RemotePort: 80}},
 	}); err == nil {
 		t.Fatal("expected error when Remote mappings lack Inbound listener")
+	}
+}
+
+type stubInvalidStateListener struct {
+	closed chan struct{}
+}
+
+func (l *stubInvalidStateListener) Accept() (net.Conn, error) {
+	<-l.closed
+	return nil, errors.New("accept tcp 100.96.0.3:22: endpoint is in invalid state")
+}
+func (l *stubInvalidStateListener) Close() error {
+	select {
+	case <-l.closed:
+	default:
+		close(l.closed)
+	}
+	return nil
+}
+func (l *stubInvalidStateListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+func TestNetListenerAdapterCloseReturnsListenerErrClosed(t *testing.T) {
+	adapter := &netListenerAdapter{ln: &stubInvalidStateListener{closed: make(chan struct{})}}
+	_ = adapter.Close()
+
+	_, err := adapter.Accept()
+	if !errors.Is(err, listener.ErrClosed) {
+		t.Fatalf("Accept after Close = %v, want listener.ErrClosed", err)
 	}
 }

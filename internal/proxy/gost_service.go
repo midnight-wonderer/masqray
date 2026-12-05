@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/midnight-wonderer/masqray/core"
@@ -378,12 +379,20 @@ func NewRedirectServer(cfg RedirectConfig) (core.ProxyServer, error) {
 }
 
 type netListenerAdapter struct {
-	ln net.Listener
+	ln     net.Listener
+	closed atomic.Bool
 }
 
 func (l *netListenerAdapter) Init(_ md.Metadata) error { return nil }
 func (l *netListenerAdapter) Accept() (net.Conn, error) {
-	return l.ln.Accept()
+	c, err := l.ln.Accept()
+	if err != nil && l.closed.Load() {
+		return nil, listener.ErrClosed
+	}
+	return c, err
 }
 func (l *netListenerAdapter) Addr() net.Addr { return l.ln.Addr() }
-func (l *netListenerAdapter) Close() error   { return l.ln.Close() }
+func (l *netListenerAdapter) Close() error {
+	l.closed.Store(true)
+	return l.ln.Close()
+}

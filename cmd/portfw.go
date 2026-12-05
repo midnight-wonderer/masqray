@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"time"
@@ -105,10 +106,18 @@ var portFwCmd = &cobra.Command{
 			cmd.Printf("Failed to create port forwarder: %v\n", err)
 			return
 		}
+		serverDone := make(chan struct{})
 		go func() {
+			defer close(serverDone)
 			if err := runProxyServer(opts.ctx, server); err != nil {
 				cmd.Printf("Failed to start port forwarder: %v\n", err)
 			}
+		}()
+		defer func() {
+			if closer, ok := server.(io.Closer); ok {
+				_ = closer.Close()
+			}
+			<-serverDone
 		}()
 
 		// One packet must be sent in order to listen for incoming packets;
