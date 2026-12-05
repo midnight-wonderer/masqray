@@ -7,7 +7,7 @@ Architectural direction: keep Zero Trust / tunnel logic agnostic of proxy fronte
 ## Architecture & Dependency Direction
 - `core/` — Dependency-free ports (`StreamDialer`, `InboundListener`, `DNSResolver`, `ProxyServer`). Proxy frontends and resolvers depend on these interfaces rather than concrete stacks.
 - `internal/api/` — Cloudflare WARP / MASQUE transport & lifecycle (`cloudflare.go`, `masque.go`, `tunnel.go`, `l4proxy.go`, `hooks.go`). Maintains two distinct backends:
-  1. **L3 `CONNECT-IP` + gVisor `netstack`** (`masque.go` + `tunnel.go`): supports TCP + UDP, `--http2`, in-tunnel DNS, and inbound listening (`portfw -R`).
+  1. **L3 `CONNECT-IP` + gVisor `netstack`** (`masque.go` + `tunnel.go`): supports TCP + UDP, `--http2`, in-tunnel DNS, and inbound listening (`portfw -R`). Uses `third_party/connect-ip-go/` (a `git subtree` of `quic-go/connect-ip-go` wired via `go.mod` `replace`, with Cloudflare extensions isolated in `cf_dial.go`, `cf_h2.go`, and `cf_zerocopy.go` so upstream files stay untouched).
   2. **L4 `HTTP/3 CONNECT`** (`l4proxy.go`): TCP-only fast path without userspace TCP/IP overhead; no UDP, no `--http2`, no inbound listening.
 - `internal/proxy/` — Isolated GOST adapter (`gost_chain.go`, `gost_service.go`) and dialer/listener bridges (`NewL4Dialer`, `NetstackInboundListener`) implementing `core.ProxyServer` (`socks/v5`, `http`, `forward/local`, `redirect/tcp`, `redirect/udp`, `bypass`).
   - **Integration boundary:** Confine all `go-gost/*` imports to `internal/proxy/`. Adapt `core.StreamDialer` via `go-gost/core/chain.Chainer`/`Route`; do not leak `go-gost` types into `cmd/` or `internal/api/`.
