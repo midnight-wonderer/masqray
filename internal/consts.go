@@ -14,6 +14,9 @@ const (
 	KeyTypeMasque = "secp256r1"
 	TunTypeMasque = "masque"
 	DefaultLocale = "en_US"
+	// DefaultInitialPacketSize gives QUIC DATAGRAMs headroom for 1280-byte IP
+	// packets plus HTTP/3 Quarter-Stream-ID and CONNECT-IP Context-ID framing.
+	DefaultInitialPacketSize uint16 = 1350
 )
 
 var Headers = map[string]string{

@@ -13,8 +13,9 @@ import (
 )
 
 type stubDatagramStream struct {
-	sent [][]byte
-	ch   chan struct{}
+	sent    [][]byte
+	sendErr error
+	ch      chan struct{}
 }
 
 func (s *stubDatagramStream) Read(_ []byte) (int, error) {
@@ -35,6 +36,9 @@ func (s *stubDatagramStream) ReceiveDatagram(ctx context.Context) ([]byte, error
 	return nil, ctx.Err()
 }
 func (s *stubDatagramStream) SendDatagram(b []byte) error {
+	if s.sendErr != nil {
+		return s.sendErr
+	}
 	cp := make([]byte, len(b))
 	copy(cp, b)
 	s.sent = append(s.sent, cp)
@@ -70,4 +74,48 @@ func TestWritePacketBufferWithoutPeerRoutes(t *testing.T) {
 	require.Len(t, str.sent, 1)
 	require.Equal(t, byte(0), str.sent[0][0])
 	require.Equal(t, byte(63), str.sent[0][offset+8])
+}
+
+func TestWritePacketBufferDatagramTooLarge(t *testing.T) {
+	str := &stubDatagramStream{
+		ch:      make(chan struct{}),
+		sendErr: &quic.DatagramTooLargeError{MaxDatagramPayloadSize: 1241},
+	}
+	conn := newProxiedConn(str, nil)
+	defer func() { _ = conn.Close() }()
+
+	// IPv4 1280-byte packet: ICMP Fragmentation Needed should advertise actual MTU (1240).
+	const offset = 1
+	const pktLen = 1280
+	buf := make([]byte, offset+pktLen)
+	pkt := buf[offset:]
+	pkt[0] = 0x45
+	binary.BigEndian.PutUint16(pkt[2:4], pktLen)
+	pkt[8] = 64
+	pkt[9] = 17
+	copy(pkt[12:16], []byte{100, 96, 0, 3})
+	copy(pkt[16:20], []byte{9, 9, 9, 9})
+	binary.BigEndian.PutUint16(pkt[10:12], calculateIPv4Checksum(pkt[:20]))
+
+	icmpPkt, err := conn.WritePacketBuffer(buf, offset, pktLen)
+	require.NoError(t, err)
+	require.NotEmpty(t, icmpPkt)
+	// Next-hop MTU sits at IPv4 payload bytes 6..7 (offset 20+6=26).
+	require.Equal(t, uint16(1240), binary.BigEndian.Uint16(icmpPkt[26:28]))
+
+	// IPv6 1280-byte packet: ICMPv6 Packet Too Big keeps RFC 8200 floor (1280).
+	buf6 := make([]byte, offset+pktLen)
+	pkt6 := buf6[offset:]
+	pkt6[0] = 0x60
+	binary.BigEndian.PutUint16(pkt6[4:6], pktLen-40)
+	pkt6[6] = 17
+	pkt6[7] = 64
+	pkt6[8], pkt6[23] = 0x26, 0x03
+	pkt6[24], pkt6[39] = 0x26, 0x01
+
+	icmp6Pkt, err := conn.WritePacketBuffer(buf6, offset, pktLen)
+	require.NoError(t, err)
+	require.NotEmpty(t, icmp6Pkt)
+	// ICMPv6 Packet Too Big MTU sits at IPv6 payload bytes 4..7 (offset 40+4=44).
+	require.Equal(t, uint32(1280), binary.BigEndian.Uint32(icmp6Pkt[44:48]))
 }

@@ -105,7 +105,7 @@ var portFwCmd = &cobra.Command{
 			return
 		}
 		go func() {
-			if err := server.Start(); err != nil {
+			if err := runProxyServer(opts.ctx, server); err != nil {
 				cmd.Printf("Failed to start port forwarder: %v\n", err)
 			}
 		}()

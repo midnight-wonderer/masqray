@@ -291,12 +291,34 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 			RunHook(cfg.OnConnect, env)
 		}
 
-		errChan := make(chan error, 2)
+		errChan := make(chan error, 3)
+		icmpCh := make(chan []byte, 16)
 		pumpCtx, cancelPumps := context.WithCancel(ctx)
 		var wg sync.WaitGroup
 		var readMu sync.Mutex
 
-		wg.Add(2)
+		wg.Add(3)
+
+		// Write advisory ICMP replies (e.g. Packet Too Big) asynchronously so
+		// the TUN reader pump never blocks on gVisor socket locks while gVisor
+		// is blocked pushing the next outbound packet into tun.incomingPacket.
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-pumpCtx.Done():
+					return
+				case icmp := <-icmpCh:
+					if err := cfg.Device.WritePacket(icmp); err != nil {
+						if errors.As(err, new(*connectip.CloseError)) {
+							errChan <- fmt.Errorf("connection closed while writing ICMP to TUN device: %w", err)
+							return
+						}
+						log.Printf("Error writing ICMP to TUN device: %v, continuing...", err)
+					}
+				}
+			}
+		}()
 
 		go func() {
 			defer wg.Done()
@@ -330,12 +352,9 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 				packetBufferPool.Put(buf)
 
 				if len(icmp) > 0 {
-					if err := cfg.Device.WritePacket(icmp); err != nil {
-						if errors.As(err, new(*connectip.CloseError)) {
-							errChan <- fmt.Errorf("connection closed while writing ICMP to TUN device: %w", err)
-							return
-						}
-						log.Printf("Error writing ICMP to TUN device: %v, continuing...", err)
+					select {
+					case icmpCh <- icmp:
+					default:
 					}
 				}
 			}
@@ -379,6 +398,10 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 		}
 
 		cancelPumps()
+		if ctx.Err() != nil {
+			_ = session.Close()
+			return
+		}
 		if ipConn != nil {
 			_ = ipConn.Close()
 		}
@@ -395,9 +418,6 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 		}
 
 		_ = session.Close()
-		if ctx.Err() != nil {
-			return
-		}
 		if sleepErr := sleepCtx(ctx, cfg.ReconnectDelay); sleepErr != nil {
 			return
 		}

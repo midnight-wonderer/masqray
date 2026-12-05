@@ -61,8 +61,14 @@ func (c *Conn) WritePacketBuffer(buf []byte, packetOffset, packetLen int) (icmp 
 	}
 
 	if err := c.str.SendDatagram(data); err != nil {
-		if _, ok := errors.AsType[*quic.DatagramTooLargeError](err); ok {
-			resp := newICMPTooLargePacket(pkt, minMTU)
+		if dtlErr, ok := errors.AsType[*quic.DatagramTooLargeError](err); ok {
+			mtu := uint32(minMTU)
+			if ipVersion(pkt) == 4 && dtlErr.MaxDatagramPayloadSize > 1 {
+				if actual := uint32(dtlErr.MaxDatagramPayloadSize - 1); actual < mtu {
+					mtu = max(actual, 576)
+				}
+			}
+			resp := newICMPTooLargePacket(pkt, mtu)
 			icmpPacket, err := resp.Marshal()
 			if err != nil {
 				log.Printf("failed to compose ICMP too large packet: %s", err)
