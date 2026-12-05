@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/Diniboy1123/usque/internal/api"
-	"github.com/Diniboy1123/usque/config"
-	"github.com/Diniboy1123/usque/internal"
+	"github.com/midnight-wonderer/masqray/internal/api"
+	"github.com/midnight-wonderer/masqray/config"
+	"github.com/midnight-wonderer/masqray/internal"
 	"github.com/spf13/cobra"
 )
 

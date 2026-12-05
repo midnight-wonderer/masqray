@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Objective
-`usque` is an unofficial Cloudflare WARP / Zero Trust client using MASQUE (`CONNECT-IP` and `HTTP/3 CONNECT`).
+`masqray` is an unofficial Cloudflare WARP / Zero Trust client using MASQUE (`CONNECT-IP` and `HTTP/3 CONNECT`).
 Architectural direction: keep Zero Trust / tunnel logic agnostic of proxy frontend details (DIP), minimize custom proxy boilerplate, and isolate any third-party proxy framework behind internal adapters.
 
 ## Architecture & Dependency Direction
@@ -21,7 +21,7 @@ Architectural direction: keep Zero Trust / tunnel logic agnostic of proxy fronte
 ## Key Invariants & Pitfalls
 - **Do not conflate `api.L4Proxy` and `*netstack.Net`:** UDP modes (`socks` UDP ASSOCIATE, transparent `redirect/udp`) and `portfw -R` require `*netstack.Net`.
 - **Port forwarding (`portfw`):** `-R` requires `InboundListener.ListenTCPAddrPort` plus the warmup `GET https://cloudflareok.com/test` so the server routes inbound packets. Keep `net.JoinHostPort` and `splitPortMapping` in `internal/utils.go` for IPv6 address safety.
-- **Linux `redirect` / `TPROXY`:** UDP `TPROXY` requires Linux policy routing (`ip rule` / `ip route local`) and `netstack` UDP support. Exclude `usque`'s own outbound QUIC/HTTP3 and local DNS sockets (e.g., via `SO_MARK`, UID match, or endpoint bypass) to prevent routing loops.
+- **Linux `redirect` / `TPROXY`:** UDP `TPROXY` requires Linux policy routing (`ip rule` / `ip route local`) and `netstack` UDP support. Exclude `masqray`'s own outbound QUIC/HTTP3 and local DNS sockets (e.g., via `SO_MARK`, UID match, or endpoint bypass) to prevent routing loops.
 
 ## Checks
 ```sh

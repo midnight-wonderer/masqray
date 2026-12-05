@@ -16,7 +16,7 @@ import (
 // controls exactly what runs. The parent process's environment is inherited,
 // with extraEnv layered on top (later entries win). stdout and stderr are
 // captured and relayed to the standard logger, one line at a time, prefixed
-// with the hook event (taken from extraEnv["USQUE_EVENT"] when present).
+// with the hook event (taken from extraEnv["MASQRAY_EVENT"] when present).
 //
 // If path is empty, RunHook is a no-op. The function returns immediately; the
 // subprocess and its log relays run in background goroutines.
@@ -29,7 +29,7 @@ func RunHook(path string, extraEnv map[string]string) {
 		return
 	}
 
-	event := extraEnv["USQUE_EVENT"]
+	event := extraEnv["MASQRAY_EVENT"]
 	if event == "" {
 		event = "hook"
 	}

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Diniboy1123/usque/internal/api"
-	"github.com/Diniboy1123/usque/core"
-	"github.com/Diniboy1123/usque/internal"
+	"github.com/midnight-wonderer/masqray/internal/api"
+	"github.com/midnight-wonderer/masqray/core"
+	"github.com/midnight-wonderer/masqray/internal"
 )
 
 func TestNewL4DialerRejectsUDP(t *testing.T) {

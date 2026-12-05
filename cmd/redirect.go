@@ -5,8 +5,8 @@ import (
 	"net"
 	"time"
 
-	"github.com/Diniboy1123/usque/core"
-	"github.com/Diniboy1123/usque/internal/proxy"
+	"github.com/midnight-wonderer/masqray/core"
+	"github.com/midnight-wonderer/masqray/internal/proxy"
 	"github.com/spf13/cobra"
 )
 
@@ -15,7 +15,7 @@ var redirectCmd = &cobra.Command{
 	Short: "Expose Warp as a Linux transparent proxy (REDIRECT / TPROXY)",
 	Long: "Transparent proxy using Linux REDIRECT (SO_ORIGINAL_DST) or TPROXY (IP_TRANSPARENT).\n" +
 		"UDP requires --udp with Linux TPROXY policy routing (ip rule / ip route local).\n" +
-		"Exclude usque's own outbound QUIC/HTTP3 and local DNS sockets in your firewall rules to avoid routing loops.",
+		"Exclude masqray's own outbound QUIC/HTTP3 and local DNS sockets in your firewall rules to avoid routing loops.",
 	Run: func(cmd *cobra.Command, args []string) {
 		alwaysReconnect, err := cmd.Flags().GetBool("always-reconnect")
 		if err != nil {

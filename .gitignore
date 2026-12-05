@@ -24,9 +24,9 @@ go.work.sum
 # env file
 .env
 
-# Usque specific
+# Masqray specific
 config*.json*
-usque
-usque.exe
+masqray
+masqray.exe
 dist/.vscode/
 .vscode/

@@ -1,4 +1,4 @@
-FROM golang:1.26.3-alpine AS builder
+FROM golang:1.27.3-alpine AS builder
 
 WORKDIR /app
 
@@ -9,13 +9,13 @@ RUN go mod download
 
 COPY . .
 
-RUN go build -o usque -ldflags="-s -w" .
+RUN go build -o masqray -ldflags="-s -w" .
 
 # scratch won't be enough, because we need a cert store
 FROM alpine:latest
 
 WORKDIR /app
 
-COPY --from=builder /app/usque /bin/usque
+COPY --from=builder /app/masqray /bin/masqray
 
-ENTRYPOINT ["/bin/usque"]
+ENTRYPOINT ["/bin/masqray"]

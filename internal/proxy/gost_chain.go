@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Diniboy1123/usque/core"
+	"github.com/midnight-wonderer/masqray/core"
 	"github.com/go-gost/core/auth"
 	"github.com/go-gost/core/chain"
 	"github.com/go-gost/core/hop"

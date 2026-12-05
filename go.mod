@@ -1,4 +1,4 @@
-module github.com/Diniboy1123/usque
+module github.com/midnight-wonderer/masqray
 
 go 1.27.3
 

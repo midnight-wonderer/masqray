@@ -4,8 +4,8 @@ import (
 	"log"
 	"net"
 
-	"github.com/Diniboy1123/usque/core"
-	"github.com/Diniboy1123/usque/internal/proxy"
+	"github.com/midnight-wonderer/masqray/core"
+	"github.com/midnight-wonderer/masqray/internal/proxy"
 	"github.com/spf13/cobra"
 )
 

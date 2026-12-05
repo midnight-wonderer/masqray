@@ -7,9 +7,9 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/Diniboy1123/usque/internal/api"
-	"github.com/Diniboy1123/usque/config"
-	"github.com/Diniboy1123/usque/internal"
+	"github.com/midnight-wonderer/masqray/internal/api"
+	"github.com/midnight-wonderer/masqray/config"
+	"github.com/midnight-wonderer/masqray/internal"
 	quic "github.com/quic-go/quic-go"
 	"github.com/spf13/cobra"
 )
@@ -125,9 +125,9 @@ func buildL4Proxy(cmd *cobra.Command, mode string) (l4ProxyOptions, *api.L4Proxy
 	}
 
 	hookEnv := map[string]string{
-		"USQUE_MODE": mode,
-		"USQUE_IPV4": config.AppConfig.IPv4,
-		"USQUE_IPV6": config.AppConfig.IPv6,
+		"MASQRAY_MODE": mode,
+		"MASQRAY_IPV4": config.AppConfig.IPv4,
+		"MASQRAY_IPV6": config.AppConfig.IPv6,
 	}
 
 	resolver := &internal.TunnelDNSResolver{
@@ -144,14 +144,14 @@ func buildL4Proxy(cmd *cobra.Command, mode string) (l4ProxyOptions, *api.L4Proxy
 		ResolveLocally: opts.localDNS,
 		OnConnect: func(target string) {
 			env := cloneHookEnv(hookEnv)
-			env["USQUE_EVENT"] = "connect"
-			env["USQUE_TARGET"] = target
+			env["MASQRAY_EVENT"] = "connect"
+			env["MASQRAY_TARGET"] = target
 			api.RunHook(opts.onConnect, env)
 		},
 		OnDisconnect: func(target string) {
 			env := cloneHookEnv(hookEnv)
-			env["USQUE_EVENT"] = "disconnect"
-			env["USQUE_TARGET"] = target
+			env["MASQRAY_EVENT"] = "disconnect"
+			env["MASQRAY_TARGET"] = target
 			api.RunHook(opts.onDisconnect, env)
 		},
 	})
@@ -214,6 +214,6 @@ func addL4ProxyFlags(cmd *cobra.Command, defaultPort, proxyName string) {
 	cmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
 	cmd.Flags().BoolP("local-dns", "l", true, "Resolve proxy target names locally before opening L4 CONNECT streams (required for hostname targets)")
 	cmd.Flags().Bool("system-dns", false, "Resolve names via the OS (e.g. /etc/resolv.conf) instead of -d")
-	cmd.Flags().String("on-connect", "", "Path to an executable to run after each successful L4 CONNECT stream (no args; context via USQUE_* env vars)")
-	cmd.Flags().String("on-disconnect", "", "Path to an executable to run after each L4 CONNECT stream closes (no args; context via USQUE_* env vars)")
+	cmd.Flags().String("on-connect", "", "Path to an executable to run after each successful L4 CONNECT stream (no args; context via MASQRAY_* env vars)")
+	cmd.Flags().String("on-disconnect", "", "Path to an executable to run after each L4 CONNECT stream closes (no args; context via MASQRAY_* env vars)")
 }

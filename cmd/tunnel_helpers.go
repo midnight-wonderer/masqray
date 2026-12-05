@@ -7,9 +7,9 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/Diniboy1123/usque/internal/api"
-	"github.com/Diniboy1123/usque/config"
-	"github.com/Diniboy1123/usque/internal"
+	"github.com/midnight-wonderer/masqray/internal/api"
+	"github.com/midnight-wonderer/masqray/config"
+	"github.com/midnight-wonderer/masqray/internal"
 	"github.com/spf13/cobra"
 	"golang.zx2c4.com/wireguard/tun"
 	"golang.zx2c4.com/wireguard/tun/netstack"
@@ -40,8 +40,8 @@ func addNetstackTunnelFlags(cmd *cobra.Command, dnsDesc string) {
 	cmd.Flags().DurationP("reconnect-delay", "r", 1*time.Second, "Delay between reconnect attempts")
 	cmd.Flags().Bool("http2", false, "Use HTTP/2 over TCP+TLS instead of HTTP/3 over QUIC."+config.EndpointHelpSuffixH2)
 	cmd.Flags().Bool("insecure", false, "Disable endpoint certificate pinning and trust any certificate")
-	cmd.Flags().String("on-connect", "", "Path to an executable to run after each successful tunnel connect (no args; context via USQUE_* env vars)")
-	cmd.Flags().String("on-disconnect", "", "Path to an executable to run after each tunnel disconnect (no args; context via USQUE_* env vars)")
+	cmd.Flags().String("on-connect", "", "Path to an executable to run after each successful tunnel connect (no args; context via MASQRAY_* env vars)")
+	cmd.Flags().String("on-disconnect", "", "Path to an executable to run after each tunnel disconnect (no args; context via MASQRAY_* env vars)")
 }
 
 func addProxyServerFlags(cmd *cobra.Command, defaultPort, proxyName, dnsSubject string) {
@@ -222,9 +222,9 @@ func buildNetstackTunnel(cmd *cobra.Command, mode string, alwaysReconnect bool) 
 		OnConnect:         onConnect,
 		OnDisconnect:      onDisconnect,
 		HookEnv: map[string]string{
-			"USQUE_MODE": mode,
-			"USQUE_IPV4": config.AppConfig.IPv4,
-			"USQUE_IPV6": config.AppConfig.IPv6,
+			"MASQRAY_MODE": mode,
+			"MASQRAY_IPV4": config.AppConfig.IPv4,
+			"MASQRAY_IPV6": config.AppConfig.IPv6,
 		},
 	})
 

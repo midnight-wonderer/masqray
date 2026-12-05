@@ -11,7 +11,7 @@ import (
 	"time"
 
 	connectip "github.com/quic-go/connect-ip-go"
-	"github.com/Diniboy1123/usque/internal"
+	"github.com/midnight-wonderer/masqray/internal"
 	"github.com/songgao/water"
 	"golang.zx2c4.com/wireguard/tun"
 )
@@ -176,9 +176,9 @@ type MaintainTunnelConfig struct {
 	// OnDisconnect is a path to an executable run after every tunnel loss.
 	// It is exec'd directly (no shell, no args) and runs fire-and-forget.
 	OnDisconnect string
-	// HookEnv is a set of USQUE_* environment variables layered on top of the
-	// parent process env for OnConnect / OnDisconnect invocations. USQUE_EVENT
-	// and USQUE_ENDPOINT are set by MaintainTunnel itself.
+	// HookEnv is a set of MASQRAY_* environment variables layered on top of the
+	// parent process env for OnConnect / OnDisconnect invocations. MASQRAY_EVENT
+	// and MASQRAY_ENDPOINT are set by MaintainTunnel itself.
 	HookEnv map[string]string
 }
 
@@ -297,8 +297,8 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 
 		if cfg.OnConnect != "" {
 			env := cloneHookEnv(cfg.HookEnv)
-			env["USQUE_EVENT"] = "connect"
-			env["USQUE_ENDPOINT"] = cfg.Endpoint.String()
+			env["MASQRAY_EVENT"] = "connect"
+			env["MASQRAY_ENDPOINT"] = cfg.Endpoint.String()
 			RunHook(cfg.OnConnect, env)
 		}
 
@@ -380,8 +380,8 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 
 		if cfg.OnDisconnect != "" {
 			env := cloneHookEnv(cfg.HookEnv)
-			env["USQUE_EVENT"] = "disconnect"
-			env["USQUE_ENDPOINT"] = cfg.Endpoint.String()
+			env["MASQRAY_EVENT"] = "disconnect"
+			env["MASQRAY_ENDPOINT"] = cfg.Endpoint.String()
 			RunHook(cfg.OnDisconnect, env)
 		}
 

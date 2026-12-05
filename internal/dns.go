@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/Diniboy1123/usque/core"
+	"github.com/midnight-wonderer/masqray/core"
 )
 
 // TunnelDNSResolver implements a DNS resolver that uses the provided DNS servers
