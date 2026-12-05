@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -111,9 +112,9 @@ var portFwCmd = &cobra.Command{
 		}()
 
 		// One packet must be sent in order to listen for incoming packets;
-		// retry with timeout in case the tunnel is still warming up or handing off.
+		// retry briefly in case the tunnel is still warming up or handing off.
 		client := &http.Client{
-			Timeout: 5 * time.Second,
+			Timeout: warmupAttemptTimeout,
 			Transport: &http.Transport{
 				DialContext: tunNet.DialContext,
 			},
@@ -130,10 +131,29 @@ var portFwCmd = &cobra.Command{
 	},
 }
 
+const (
+	warmupAttemptTimeout = 5 * time.Second
+	warmupTotalTimeout   = 30 * time.Second
+)
+
 func warmupTunnel(ctx context.Context, client *http.Client) error {
-	backoff := time.Second
+	return warmupTunnelWithTimeout(ctx, client, warmupTotalTimeout, time.Second)
+}
+
+func warmupTunnelWithTimeout(ctx context.Context, client *http.Client, totalTimeout, initialBackoff time.Duration) error {
+	warmupCtx, cancel := context.WithTimeout(ctx, totalTimeout)
+	defer cancel()
+
+	timeoutErr := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("tunnel warmup timed out after %s: %w", totalTimeout, err)
+	}
+
+	backoff := initialBackoff
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://cloudflareok.com/test", nil)
+		req, err := http.NewRequestWithContext(warmupCtx, http.MethodGet, "https://cloudflareok.com/test", nil)
 		if err != nil {
 			return err
 		}
@@ -143,31 +163,23 @@ func warmupTunnel(ctx context.Context, client *http.Client) error {
 			if resp.StatusCode == http.StatusNoContent {
 				return nil
 			}
-			err = &warmupStatusError{status: resp.Status}
+			err = fmt.Errorf("unexpected status %s", resp.Status)
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if warmupCtx.Err() != nil {
+			return timeoutErr(err)
 		}
 		log.Printf("Warmup request failed (%v); retrying in %s...", err, backoff)
 		t := time.NewTimer(backoff)
 		select {
-		case <-ctx.Done():
+		case <-warmupCtx.Done():
 			t.Stop()
-			return ctx.Err()
+			return timeoutErr(err)
 		case <-t.C:
 		}
 		if backoff < 5*time.Second {
 			backoff += time.Second
 		}
 	}
-}
-
-type warmupStatusError struct {
-	status string
-}
-
-func (e *warmupStatusError) Error() string {
-	return e.status
 }
 
 func init() {
