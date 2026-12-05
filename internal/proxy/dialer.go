@@ -6,7 +6,7 @@ import (
 	"net"
 	"net/netip"
 
-	"github.com/Diniboy1123/usque/api"
+	"github.com/Diniboy1123/usque/internal/api"
 	"github.com/Diniboy1123/usque/core"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )

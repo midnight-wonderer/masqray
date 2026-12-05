@@ -30,6 +30,11 @@ var httpProxyCmd = &cobra.Command{
 		defer func() { _ = tunDev.Close() }()
 
 		resolver := internal.GetProxyResolver(opts.localDNS, opts.systemDNS, tunNet, opts.dnsAddrs, opts.dnsTimeout)
+		bypass, err := cmd.Flags().GetStringArray("bypass")
+		if err != nil {
+			cmd.Printf("Failed to get bypass rules: %v\n", err)
+			return
+		}
 		addr := net.JoinHostPort(opts.bind, opts.port)
 
 		var server core.ProxyServer
@@ -39,6 +44,7 @@ var httpProxyCmd = &cobra.Command{
 			Password: opts.password,
 			Dialer:   tunNet,
 			Resolver: resolver,
+			Bypass:   bypass,
 		})
 		if err != nil {
 			cmd.Printf("Failed to create HTTP proxy: %v\n", err)
@@ -55,5 +61,6 @@ var httpProxyCmd = &cobra.Command{
 func init() {
 	addProxyServerFlags(httpProxyCmd, "8000", "HTTP", "proxy")
 	addNetstackTunnelFlags(httpProxyCmd, "DNS servers for the tunnel stack; with -l also used for proxy name lookups (unless --system-dns)")
+	httpProxyCmd.Flags().StringArray("bypass", nil, "CIDR, IP, or domain patterns to reject/bypass from the proxy")
 	rootCmd.AddCommand(httpProxyCmd)
 }

@@ -3,11 +3,11 @@ package cmd
 import (
 	"log"
 	"net"
-	"os"
 	"time"
 
 	"github.com/Diniboy1123/usque/core"
 	"github.com/Diniboy1123/usque/internal"
+	"github.com/Diniboy1123/usque/internal/proxy"
 	"github.com/spf13/cobra"
 )
 
@@ -38,6 +38,11 @@ var socksCmd = &cobra.Command{
 		if udpTimeout <= 0 {
 			log.Println("Warning: --udp-timeout is 0; idle UDP ASSOCIATE exchanges will never expire. Memory will grow under heavy UDP traffic (DHT, uTP, etc.).")
 		}
+		bypass, err := cmd.Flags().GetStringArray("bypass")
+		if err != nil {
+			cmd.Printf("Failed to get bypass rules: %v\n", err)
+			return
+		}
 
 		resolver := &internal.TunnelDNSResolver{
 			DNSAddrs:      opts.dnsAddrs,
@@ -49,7 +54,7 @@ var socksCmd = &cobra.Command{
 		}
 
 		var server core.ProxyServer
-		server, err = internal.NewSOCKS5Server(internal.SOCKS5Config{
+		server, err = proxy.NewSOCKS5Server(proxy.SOCKS5Config{
 			Addr:       net.JoinHostPort(opts.bind, opts.port),
 			Username:   opts.username,
 			Password:   opts.password,
@@ -57,7 +62,7 @@ var socksCmd = &cobra.Command{
 			Dialer:     tunNet,
 			LocalDNS:   opts.localDNS,
 			UDPTimeout: udpTimeout,
-			Logger:     log.New(internal.NewTZStampWriter(os.Stderr), "socks5: ", 0),
+			Bypass:     bypass,
 		})
 		if err != nil {
 			cmd.Printf("Failed to create SOCKS proxy: %v\n", err)
@@ -75,5 +80,6 @@ func init() {
 	addProxyServerFlags(socksCmd, "1080", "SOCKS", "SOCKS")
 	addNetstackTunnelFlags(socksCmd, "DNS servers for the tunnel stack; with -l also used for SOCKS name lookups (unless --system-dns)")
 	socksCmd.Flags().Duration("udp-timeout", 60*time.Second, "Idle read deadline for each remote UDP relay (SOCKS5 ASSOCIATE). Shorter frees memory sooner; raise (e.g. 300s) if a quiet peer needs longer silence. 0 disables the deadline and risks unbounded growth under DHT/uTP")
+	socksCmd.Flags().StringArray("bypass", nil, "CIDR, IP, or domain patterns to reject/bypass from the proxy")
 	rootCmd.AddCommand(socksCmd)
 }

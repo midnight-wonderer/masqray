@@ -5,7 +5,7 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/Diniboy1123/usque/api"
+	"github.com/Diniboy1123/usque/internal/api"
 	"github.com/Diniboy1123/usque/config"
 	"github.com/Diniboy1123/usque/internal"
 	"golang.zx2c4.com/wireguard/tun"

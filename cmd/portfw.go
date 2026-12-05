@@ -91,10 +91,11 @@ var portFwCmd = &cobra.Command{
 			cmd.Printf("Failed to create port forwarder: %v\n", err)
 			return
 		}
-		if err := server.Start(); err != nil {
-			cmd.Printf("Failed to start port forwarder: %v\n", err)
-			return
-		}
+		go func() {
+			if err := server.Start(); err != nil {
+				cmd.Printf("Failed to start port forwarder: %v\n", err)
+			}
+		}()
 
 		// One packet must be sent in order to listen for incoming packets;
 		// a ping may suffice as well, but we use a simple GET request.

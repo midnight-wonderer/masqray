@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/Diniboy1123/usque/api"
+	"github.com/Diniboy1123/usque/internal/api"
 	"github.com/Diniboy1123/usque/config"
 	"github.com/Diniboy1123/usque/internal"
 	"github.com/spf13/cobra"

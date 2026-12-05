@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/Diniboy1123/usque/api"
+	"github.com/Diniboy1123/usque/internal/api"
 	"github.com/Diniboy1123/usque/config"
 	"github.com/Diniboy1123/usque/internal"
 	quic "github.com/quic-go/quic-go"

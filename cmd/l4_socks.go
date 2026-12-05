@@ -5,7 +5,6 @@ import (
 	"net"
 
 	"github.com/Diniboy1123/usque/core"
-	"github.com/Diniboy1123/usque/internal"
 	"github.com/Diniboy1123/usque/internal/proxy"
 	"github.com/spf13/cobra"
 )
@@ -20,16 +19,21 @@ var l4SocksCmd = &cobra.Command{
 			cmd.Println(err)
 			return
 		}
+		bypass, err := cmd.Flags().GetStringArray("bypass")
+		if err != nil {
+			cmd.Printf("Failed to get bypass rules: %v\n", err)
+			return
+		}
 
 		addr := net.JoinHostPort(opts.bind, opts.port)
 		var server core.ProxyServer
-		server, err = internal.NewSOCKS5Server(internal.SOCKS5Config{
+		server, err = proxy.NewSOCKS5Server(proxy.SOCKS5Config{
 			Addr:     addr,
 			Username: opts.username,
 			Password: opts.password,
 			Dialer:   proxy.NewL4Dialer(l4),
 			TCPOnly:  true,
-			Logger:   log.Default(),
+			Bypass:   bypass,
 		})
 		if err != nil {
 			cmd.Printf("Failed to create SOCKS proxy: %v\n", err)
@@ -45,5 +49,6 @@ var l4SocksCmd = &cobra.Command{
 
 func init() {
 	addL4ProxyFlags(l4SocksCmd, "1080", "SOCKS")
+	l4SocksCmd.Flags().StringArray("bypass", nil, "CIDR, IP, or domain patterns to reject/bypass from the proxy")
 	rootCmd.AddCommand(l4SocksCmd)
 }

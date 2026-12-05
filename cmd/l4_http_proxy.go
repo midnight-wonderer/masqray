@@ -19,6 +19,11 @@ var l4HTTPProxyCmd = &cobra.Command{
 			cmd.Println(err)
 			return
 		}
+		bypass, err := cmd.Flags().GetStringArray("bypass")
+		if err != nil {
+			cmd.Printf("Failed to get bypass rules: %v\n", err)
+			return
+		}
 
 		addr := net.JoinHostPort(opts.bind, opts.port)
 		var server core.ProxyServer
@@ -27,6 +32,7 @@ var l4HTTPProxyCmd = &cobra.Command{
 			Username: opts.username,
 			Password: opts.password,
 			Dialer:   proxy.NewL4Dialer(l4),
+			Bypass:   bypass,
 		})
 		if err != nil {
 			cmd.Printf("Failed to create HTTP proxy: %v\n", err)
@@ -42,5 +48,6 @@ var l4HTTPProxyCmd = &cobra.Command{
 
 func init() {
 	addL4ProxyFlags(l4HTTPProxyCmd, "8000", "HTTP")
+	l4HTTPProxyCmd.Flags().StringArray("bypass", nil, "CIDR, IP, or domain patterns to reject/bypass from the proxy")
 	rootCmd.AddCommand(l4HTTPProxyCmd)
 }
