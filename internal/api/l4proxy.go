@@ -93,7 +93,6 @@ func NewL4Proxy(cfg L4ProxyConfig) (*L4Proxy, error) {
 		connectRetryCount: cfg.ConnectRetryCount,
 		socketMark:        cfg.SocketMark,
 	}
-	proxy.dialFn = proxy.dial
 	return proxy, nil
 }
 
@@ -118,15 +117,19 @@ func (p *L4Proxy) DialContext(ctx context.Context, target string) (net.Conn, err
 	if attempts <= 0 {
 		attempts = defaultL4ConnectRetryCount
 	}
-	dial := p.dialFn
-	if dial == nil {
-		dial = p.dial
-	}
 
 	var lastErr error
 	for range attempts {
 		dialCtx, cancel := context.WithTimeout(ctx, timeout)
-		conn, err := dial(dialCtx, target)
+		var (
+			conn *l4TCPConn
+			err  error
+		)
+		if p.dialFn != nil {
+			conn, err = p.dialFn(dialCtx, target)
+		} else {
+			conn, err = p.dialWithCaller(ctx, dialCtx, target)
+		}
 		cancel()
 		if err == nil {
 			if p.onConnect != nil {
@@ -140,6 +143,10 @@ func (p *L4Proxy) DialContext(ctx context.Context, target string) (net.Conn, err
 			return conn, nil
 		}
 		lastErr = err
+		var statusErr *l4ConnectStatusError
+		if errors.As(err, &statusErr) {
+			return nil, lastErr
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -168,31 +175,62 @@ func (p *L4Proxy) resolveTarget(ctx context.Context, target string) (string, err
 	return net.JoinHostPort(ip.String(), port), nil
 }
 
+type l4ConnectStatusError struct {
+	statusCode int
+}
+
+func (e *l4ConnectStatusError) Error() string {
+	return fmt.Sprintf("CONNECT rejected with status %d", e.statusCode)
+}
+
 func (p *L4Proxy) dial(ctx context.Context, target string) (*l4TCPConn, error) {
-	h3Client, err := p.getOrCreateClientConn(ctx)
+	return p.dialWithCaller(ctx, ctx, target)
+}
+
+func (p *L4Proxy) dialWithCaller(callerCtx, dialCtx context.Context, target string) (*l4TCPConn, error) {
+	h3Client, err := p.getOrCreateClientConn(dialCtx)
 	if err != nil {
 		return nil, err
 	}
 
+	conn, err := dialL4Stream(dialCtx, h3Client, target)
+	if err == nil {
+		return conn, nil
+	}
+	if !shouldEvictL4Client(callerCtx, h3Client, err) {
+		return nil, err
+	}
+
+	// Reconnect once if the cached HTTP/3 session died, timed out, or errored on CONNECT.
+	p.closeClientConnIfCurrent(h3Client)
+	h3Client, err = p.getOrCreateClientConn(dialCtx)
+	if err != nil {
+		return nil, err
+	}
+	conn, err = dialL4Stream(dialCtx, h3Client, target)
+	if err != nil {
+		if shouldEvictL4Client(callerCtx, h3Client, err) {
+			p.closeClientConnIfCurrent(h3Client)
+		}
+		return nil, err
+	}
+	return conn, nil
+}
+
+func dialL4Stream(ctx context.Context, h3Client *l4HTTP3Client, target string) (*l4TCPConn, error) {
 	stream, err := h3Client.clientConn.OpenRequestStream(ctx)
 	if err != nil {
-		if !shouldReconnectOnOpenStreamError(ctx, err) {
-			return nil, err
-		}
-		// The cached HTTP/3 connection might be stale; reconnect once and retry.
-		p.closeClientConnIfCurrent(h3Client)
-		h3Client, err = p.getOrCreateClientConn(ctx)
-		if err != nil {
-			return nil, err
-		}
-		stream, err = h3Client.clientConn.OpenRequestStream(ctx)
-		if err != nil {
-			if shouldReconnectOnOpenStreamError(ctx, err) {
-				p.closeClientConnIfCurrent(h3Client)
-			}
-			return nil, err
-		}
+		return nil, err
 	}
+
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = stream.SetDeadline(deadline)
+	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+	})
+	defer stopCancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodConnect, "https://"+target, nil)
 	if err != nil {
@@ -211,19 +249,41 @@ func (p *L4Proxy) dial(ctx context.Context, target string) (*l4TCPConn, error) {
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		_ = stream.Close()
-		return nil, fmt.Errorf("CONNECT rejected with status %d", response.StatusCode)
+		return nil, &l4ConnectStatusError{statusCode: response.StatusCode}
 	}
-	return &l4TCPConn{stream: stream, local: h3Client.udpConn.LocalAddr(), remote: l4Addr(target)}, nil
+	_ = stream.SetDeadline(time.Time{})
+
+	var localAddr net.Addr
+	if h3Client.udpConn != nil {
+		localAddr = h3Client.udpConn.LocalAddr()
+	}
+	return &l4TCPConn{stream: stream, local: localAddr, remote: l4Addr(target)}, nil
 }
 
-func shouldReconnectOnOpenStreamError(ctx context.Context, err error) bool {
+func shouldEvictL4Client(callerCtx context.Context, client *l4HTTP3Client, err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if !client.isAlive() {
+		return true
+	}
+	var statusErr *l4ConnectStatusError
+	if errors.As(err, &statusErr) {
 		return false
 	}
-	if ctx != nil && (errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+	// Preserve shared sessions when only the local caller canceled; otherwise
+	// (including dialCtx timeouts and stream/header errors) evict the stale client.
+	return callerCtx == nil || callerCtx.Err() == nil
+}
+
+func (c *l4HTTP3Client) isAlive() bool {
+	if c == nil {
+		return false
+	}
+	if c.clientConn != nil && c.clientConn.Context().Err() != nil {
+		return false
+	}
+	if c.quicConn != nil && c.quicConn.Context().Err() != nil {
 		return false
 	}
 	return true
@@ -233,10 +293,16 @@ func (p *L4Proxy) getOrCreateClientConn(ctx context.Context) (*l4HTTP3Client, er
 	p.connMu.Lock()
 	if p.client != nil {
 		client := p.client
+		if client.isAlive() {
+			p.connMu.Unlock()
+			return client, nil
+		}
+		p.client = nil
 		p.connMu.Unlock()
-		return client, nil
+		_ = closeL4HTTP3(client)
+	} else {
+		p.connMu.Unlock()
 	}
-	p.connMu.Unlock()
 
 	udpConn, err := listenUDPForEndpointWithMark(ctx, p.endpoint, p.socketMark)
 	if err != nil {
@@ -260,14 +326,18 @@ func (p *L4Proxy) getOrCreateClientConn(ctx context.Context) (*l4HTTP3Client, er
 	}
 
 	p.connMu.Lock()
-	if p.client != nil {
+	if p.client != nil && p.client.isAlive() {
 		current := p.client
 		p.connMu.Unlock()
 		_ = closeL4HTTP3(newClient)
 		return current, nil
 	}
+	stale := p.client
 	p.client = newClient
 	p.connMu.Unlock()
+	if stale != nil {
+		_ = closeL4HTTP3(stale)
+	}
 
 	return newClient, nil
 }
