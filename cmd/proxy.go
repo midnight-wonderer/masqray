@@ -77,7 +77,7 @@ var proxyCmd = &cobra.Command{
 				log.Println("Warning: --udp-timeout is 0; idle UDP ASSOCIATE exchanges will never expire. Memory will grow under heavy UDP traffic (DHT, uTP, etc.).")
 			}
 
-			opts, tunDev, tunNet, err := buildNetstackTunnel(cmd, "proxy", alwaysReconnect)
+			opts, tunDev, tunNet, err := buildNetstackTunnel(cmd, "proxy", alwaysReconnect, nil)
 			if err != nil {
 				cmd.Println(err)
 				return

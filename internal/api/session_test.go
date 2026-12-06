@@ -113,7 +113,9 @@ func TestL4ProxyCloseIdempotent(t *testing.T) {
 	}
 }
 
-func TestConnectTunnelShutdownDoesNotExceedPumpGrace(t *testing.T) {
+func startTestConnectIPServer(t *testing.T) (*net.UDPAddr, <-chan *connectip.Conn, func()) {
+	t.Helper()
+
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -136,9 +138,8 @@ func TestConnectTunnelShutdownDoesNotExceedPumpGrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer udpLn.Close()
 
-	srvConnCh := make(chan *connectip.Conn, 1)
+	srvConnCh := make(chan *connectip.Conn, 4)
 	mux := http.NewServeMux()
 	tpl := uritemplate.MustNew("https://cloudflareaccess.com")
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -155,10 +156,7 @@ func TestConnectTunnelShutdownDoesNotExceedPumpGrace(t *testing.T) {
 			t.Errorf("Proxy: %v", err)
 			return
 		}
-		select {
-		case srvConnCh <- c:
-		default:
-		}
+		srvConnCh <- c
 	})
 	h3Srv := http3.Server{
 		Handler:         mux,
@@ -167,7 +165,16 @@ func TestConnectTunnelShutdownDoesNotExceedPumpGrace(t *testing.T) {
 		EnableDatagrams: true,
 	}
 	go func() { _ = h3Srv.Serve(udpLn) }()
-	defer h3Srv.Close()
+
+	return udpLn.LocalAddr().(*net.UDPAddr), srvConnCh, func() {
+		_ = h3Srv.Close()
+		_ = udpLn.Close()
+	}
+}
+
+func TestConnectTunnelShutdownDoesNotExceedPumpGrace(t *testing.T) {
+	endpoint, srvConnCh, stopSrv := startTestConnectIPServer(t)
+	defer stopSrv()
 
 	clientTLS := &tls.Config{
 		InsecureSkipVerify: true,
@@ -209,7 +216,7 @@ func TestConnectTunnelShutdownDoesNotExceedPumpGrace(t *testing.T) {
 			TLSConfig:         clientTLS,
 			KeepalivePeriod:   30 * time.Second,
 			InitialPacketSize: 0,
-			Endpoint:          udpLn.LocalAddr(),
+			Endpoint:          endpoint,
 			Device:            NewNetstackAdapter(tunDev),
 			MTU:               1280,
 			ReconnectDelay:    time.Second,
@@ -253,5 +260,104 @@ func TestConnectTunnelShutdownDoesNotExceedPumpGrace(t *testing.T) {
 	t.Logf("Shutdown completed in %v", elapsed)
 	if elapsed > time.Second {
 		t.Fatalf("shutdown took too long: %v", elapsed)
+	}
+}
+
+func TestMaintainTunnelReconnectDoesNotLeakReaderOrHitPumpGrace(t *testing.T) {
+	endpoint, srvConnCh, stopSrv := startTestConnectIPServer(t)
+	defer stopSrv()
+
+	clientTLS := &tls.Config{
+		InsecureSkipVerify: true,
+		NextProtos:         []string{http3.NextProtoH3},
+	}
+
+	tunDev, tunNet, err := netstack.CreateNetTUN(
+		[]netip.Addr{netip.MustParseAddr("100.96.0.3")},
+		[]netip.Addr{netip.MustParseAddr("9.9.9.9")},
+		1280,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sessionCtxCh := make(chan context.Context, 4)
+	tunnelDone := make(chan struct{})
+	go func() {
+		defer close(tunnelDone)
+		MaintainTunnel(ctx, MaintainTunnelConfig{
+			TLSConfig:         clientTLS,
+			KeepalivePeriod:   30 * time.Second,
+			InitialPacketSize: 1350,
+			Endpoint:          endpoint,
+			Device:            NewNetstackAdapter(tunDev),
+			MTU:               1280,
+			ReconnectDelay:    20 * time.Millisecond,
+			AlwaysReconnect:   true,
+			OnSessionReady: func(sessionCtx context.Context) {
+				sessionCtxCh <- sessionCtx
+			},
+		})
+	}()
+	defer func() {
+		cancel()
+		_ = tunDev.Close()
+		<-tunnelDone
+	}()
+
+	srv1 := <-srvConnCh
+	sCtx1 := <-sessionCtxCh
+
+	// Close server-side stream while TUN is completely idle; persistent reader
+	// must avoid the 2s pump grace and cancel session 1's context.
+	reconnectStart := time.Now()
+	_ = srv1.Close()
+
+	select {
+	case <-sCtx1.Done():
+	case <-time.After(time.Second):
+		t.Fatal("session 1 OnSessionReady context was not canceled on disconnect")
+	}
+
+	var srv2 *connectip.Conn
+	select {
+	case srv2 = <-srvConnCh:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatalf("reconnect took >=1.5s (%v), expected <1.5s without 2s pump grace", time.Since(reconnectStart))
+	}
+	<-sessionCtxCh
+
+	// Outbound packet on tunNet must arrive on srv2 immediately rather than being
+	// swallowed by a stale Cycle 1 reader.
+	uc, err := tunNet.DialUDPAddrPort(netip.AddrPort{}, netip.MustParseAddrPort("1.1.1.1:53"))
+	if err != nil {
+		t.Fatalf("DialUDPAddrPort: %v", err)
+	}
+	defer uc.Close()
+	if _, err := uc.Write([]byte("ping")); err != nil {
+		t.Fatalf("uc.Write: %v", err)
+	}
+
+	pktCh := make(chan []byte, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		pkt, err := srv2.ReadPacketZeroCopy(true)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		pktCh <- pkt
+	}()
+
+	select {
+	case pkt := <-pktCh:
+		if len(pkt) == 0 {
+			t.Fatal("expected non-empty forwarded packet on reconnected session")
+		}
+	case err := <-errCh:
+		t.Fatalf("srv2.ReadPacketZeroCopy failed: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("outbound packet after reconnect was not forwarded to srv2")
 	}
 }

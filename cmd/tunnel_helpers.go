@@ -101,7 +101,7 @@ func addProxyServerFlags(cmd *cobra.Command, defaultPort, proxyName, dnsSubject 
 	_ = dnsSubject
 }
 
-func buildNetstackTunnel(cmd *cobra.Command, mode string, alwaysReconnect bool) (netstackTunnelOptions, tun.Device, *netstack.Net, error) {
+func buildNetstackTunnel(cmd *cobra.Command, mode string, alwaysReconnect bool, onSessionReady func(context.Context, *netstack.Net)) (netstackTunnelOptions, tun.Device, *netstack.Net, error) {
 	var opts netstackTunnelOptions
 	opts.alwaysReconnect = alwaysReconnect
 
@@ -264,6 +264,13 @@ func buildNetstackTunnel(cmd *cobra.Command, mode string, alwaysReconnect bool) 
 	opts.stop = stop
 	opts.tunnelDone = make(chan struct{})
 
+	var readyHook func(context.Context)
+	if onSessionReady != nil {
+		readyHook = func(sessionCtx context.Context) {
+			onSessionReady(sessionCtx, tunNet)
+		}
+	}
+
 	go func() {
 		defer close(opts.tunnelDone)
 		api.MaintainTunnel(ctx, api.MaintainTunnelConfig{
@@ -279,6 +286,7 @@ func buildNetstackTunnel(cmd *cobra.Command, mode string, alwaysReconnect bool) 
 			SocketMark:        socketMark,
 			OnConnect:         onConnect,
 			OnDisconnect:      onDisconnect,
+			OnSessionReady:    readyHook,
 			HookEnv: map[string]string{
 				"MASQRAY_MODE": mode,
 				"MASQRAY_IPV4": config.AppConfig.IPv4,

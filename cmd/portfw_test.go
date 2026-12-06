@@ -73,3 +73,41 @@ func TestWarmupTunnelCanceledContext(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestRunPortfwSessionKeepalive(t *testing.T) {
+	var hits atomic.Int32
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			hits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusNoContent,
+				Status:     "204 No Content",
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		}),
+	}
+
+	sessionCtx, cancel := context.WithCancel(context.Background())
+	var warmed atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runPortfwSessionKeepalive(sessionCtx, client, 15*time.Millisecond, func() {
+			warmed.Store(true)
+		})
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for hits.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	if !warmed.Load() {
+		t.Fatal("expected onWarmup to run")
+	}
+	if got := hits.Load(); got < 3 {
+		t.Fatalf("expected initial warmup + periodic keepalives (>=3 hits), got %d", got)
+	}
+}

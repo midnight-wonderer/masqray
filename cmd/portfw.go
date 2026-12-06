@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/midnight-wonderer/masqray/config"
@@ -13,6 +14,7 @@ import (
 	"github.com/midnight-wonderer/masqray/internal"
 	"github.com/midnight-wonderer/masqray/internal/proxy"
 	"github.com/spf13/cobra"
+	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
 var portFwCmd = &cobra.Command{
@@ -86,7 +88,36 @@ var portFwCmd = &cobra.Command{
 			alwaysReconnect = !dontAlwaysReconnect
 		}
 
-		opts, tunDev, tunNet, err := buildNetstackTunnel(cmd, "portfw", alwaysReconnect)
+		listenersReady := make(chan struct{})
+		firstWarmupDone := make(chan struct{})
+		var warmedOnce atomic.Bool
+
+		onSessionReady := func(sessionCtx context.Context, tunNet *netstack.Net) {
+			select {
+			case <-listenersReady:
+			case <-sessionCtx.Done():
+				return
+			}
+			client := &http.Client{
+				Timeout: warmupAttemptTimeout,
+				Transport: &http.Transport{
+					DialContext:       tunNet.DialContext,
+					IdleConnTimeout:   90 * time.Second,
+					ForceAttemptHTTP2: true,
+				},
+			}
+			defer client.CloseIdleConnections()
+			runPortfwSessionKeepalive(sessionCtx, client, tunnelKeepaliveInterval, func() {
+				if !warmedOnce.Swap(true) {
+					log.Println("Successfully connected to Cloudflare")
+					close(firstWarmupDone)
+				} else {
+					log.Println("Tunnel re-warmed after reconnect")
+				}
+			})
+		}
+
+		opts, tunDev, tunNet, err := buildNetstackTunnel(cmd, "portfw", alwaysReconnect, onSessionReady)
 		if err != nil {
 			cmd.Println(err)
 			return
@@ -120,33 +151,74 @@ var portFwCmd = &cobra.Command{
 			<-serverDone
 		}()
 
-		// One packet must be sent in order to listen for incoming packets;
-		// retry briefly in case the tunnel is still warming up or handing off.
-		client := &http.Client{
-			Timeout: warmupAttemptTimeout,
-			Transport: &http.Transport{
-				DialContext: tunNet.DialContext,
-			},
-		}
-		if err := warmupTunnel(opts.ctx, client); err != nil {
-			if opts.ctx.Err() == nil {
-				cmd.Printf("Failed to make request to cloudflare.com: %v\n", err)
-			}
+		// Signal that -R listeners are bound so the initial warmup packet can
+		// safely enable Cloudflare inbound routing and start session keepalives.
+		close(listenersReady)
+
+		warmupTimer := time.NewTimer(warmupTotalTimeout)
+		defer warmupTimer.Stop()
+		select {
+		case <-firstWarmupDone:
+		case <-opts.ctx.Done():
+			return
+		case <-warmupTimer.C:
+			cmd.Printf("Failed to make request to cloudflare.com: tunnel warmup timed out after %s\n", warmupTotalTimeout)
 			return
 		}
-		log.Println("Successfully connected to Cloudflare")
 
 		<-opts.ctx.Done()
 	},
 }
 
 const (
-	warmupAttemptTimeout = 5 * time.Second
-	warmupTotalTimeout   = 30 * time.Second
+	warmupAttemptTimeout    = 5 * time.Second
+	warmupTotalTimeout      = 30 * time.Second
+	tunnelKeepaliveInterval = 45 * time.Second
+	warmupURL               = "https://cloudflareok.com/test"
 )
 
-func warmupTunnel(ctx context.Context, client *http.Client) error {
-	return warmupTunnelWithTimeout(ctx, client, warmupTotalTimeout, time.Second)
+func runPortfwSessionKeepalive(sessionCtx context.Context, client *http.Client, interval time.Duration, onWarmup func()) {
+	if err := warmupTunnelWithTimeout(sessionCtx, client, warmupTotalTimeout, time.Second); err != nil {
+		if sessionCtx.Err() == nil {
+			log.Printf("Session warmup failed (%v)", err)
+		}
+		return
+	}
+	if onWarmup != nil {
+		onWarmup()
+	}
+	if interval <= 0 {
+		return
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-sessionCtx.Done():
+			return
+		case <-ticker.C:
+			if err := sendWarmupRequest(sessionCtx, client); err != nil && sessionCtx.Err() == nil {
+				log.Printf("Tunnel keepalive failed (%v)", err)
+			}
+		}
+	}
+}
+
+func sendWarmupRequest(ctx context.Context, client *http.Client) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, warmupURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("unexpected status %s", resp.Status)
+	}
+	return nil
 }
 
 func warmupTunnelWithTimeout(ctx context.Context, client *http.Client, totalTimeout, initialBackoff time.Duration) error {
@@ -162,17 +234,9 @@ func warmupTunnelWithTimeout(ctx context.Context, client *http.Client, totalTime
 
 	backoff := initialBackoff
 	for {
-		req, err := http.NewRequestWithContext(warmupCtx, http.MethodGet, "https://cloudflareok.com/test", nil)
-		if err != nil {
-			return err
-		}
-		resp, err := client.Do(req)
+		err := sendWarmupRequest(warmupCtx, client)
 		if err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusNoContent {
-				return nil
-			}
-			err = fmt.Errorf("unexpected status %s", resp.Status)
+			return nil
 		}
 		if warmupCtx.Err() != nil {
 			return timeoutErr(err)

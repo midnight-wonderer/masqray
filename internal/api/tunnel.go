@@ -5,12 +5,14 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"sync"
 	"time"
 
 	connectip "github.com/quic-go/connect-ip-go"
+	"github.com/quic-go/quic-go/http3"
 	"github.com/midnight-wonderer/masqray/internal"
 	"github.com/songgao/water"
 	"golang.zx2c4.com/wireguard/tun"
@@ -149,10 +151,8 @@ func NewWaterAdapter(iface *water.Interface) TunnelDevice {
 	return &WaterAdapter{iface: iface}
 }
 
-// pumpShutdownGrace bounds how long the supervisor waits for both forwarding
-// pumps to exit after an error before spawning a fresh pair. A device-side
-// pump may still be parked in a blocking TUN read during this window; the
-// readMu serializes any overlap with the next cycle's device reader.
+// pumpShutdownGrace bounds how long the supervisor waits for the active
+// session's forwarding pumps to exit on reconnect before closing the transport.
 const pumpShutdownGrace = 2 * time.Second
 
 // CONNECT-IP context ID 0 is encoded as a one-byte QUIC varint. Reserving this
@@ -181,6 +181,15 @@ type MaintainTunnelConfig struct {
 	// parent process env for OnConnect / OnDisconnect invocations. MASQRAY_EVENT
 	// and MASQRAY_ENDPOINT are set by MaintainTunnel itself.
 	HookEnv map[string]string
+	// OnSessionReady, if set, is launched in a goroutine each time a MASQUE
+	// session connects, with a context canceled when that session ends.
+	OnSessionReady func(sessionCtx context.Context)
+}
+
+type tunPacket struct {
+	buf []byte
+	n   int
+	err error
 }
 
 // cloneHookEnv returns a shallow copy of src so concurrent hook invocations
@@ -232,6 +241,37 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 	}
 
 	packetBufferPool := NewNetBuffer(cfg.MTU + datagramContextIDHeadroom)
+	tunPackets := make(chan tunPacket)
+
+	// Single persistent TUN reader for the lifetime of ctx so reconnects do not
+	// hit the 2s pump grace, leak parked reader goroutines, or discard packets.
+	go func() {
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			buf := packetBufferPool.Get()
+			n, err := cfg.Device.ReadPacket(buf[datagramContextIDHeadroom:])
+			if err != nil {
+				packetBufferPool.Put(buf)
+				select {
+				case tunPackets <- tunPacket{err: err}:
+				case <-ctx.Done():
+					return
+				}
+				if sleepErr := sleepCtx(ctx, cfg.ReconnectDelay); sleepErr != nil {
+					return
+				}
+				continue
+			}
+			select {
+			case tunPackets <- tunPacket{buf: buf, n: n}:
+			case <-ctx.Done():
+				packetBufferPool.Put(buf)
+				return
+			}
+		}
+	}()
 
 	for {
 		if ctx.Err() != nil {
@@ -240,18 +280,20 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 
 		if !cfg.AlwaysReconnect {
 			log.Println("Tunnel idle. Waiting for outbound activity before reconnecting...")
-			buf := packetBufferPool.Get()
-			n, err := cfg.Device.ReadPacket(buf[datagramContextIDHeadroom:])
-			if err != nil {
-				packetBufferPool.Put(buf)
-				log.Printf("Failed to read from TUN device while waiting for activity: %v", err)
-				if sleepErr := sleepCtx(ctx, cfg.ReconnectDelay); sleepErr != nil {
-					return
+			select {
+			case <-ctx.Done():
+				return
+			case pkt := <-tunPackets:
+				if pkt.err != nil {
+					log.Printf("Failed to read from TUN device while waiting for activity: %v", pkt.err)
+					if sleepErr := sleepCtx(ctx, cfg.ReconnectDelay); sleepErr != nil {
+						return
+					}
+					continue
 				}
-				continue
+				packetBufferPool.Put(pkt.buf)
+				log.Printf("Detected outbound activity (%d bytes). Reconnecting...", pkt.n)
 			}
-			packetBufferPool.Put(buf)
-			log.Printf("Detected outbound activity (%d bytes). Reconnecting...", n)
 		}
 
 		log.Printf("Establishing MASQUE connection to %s", cfg.Endpoint)
@@ -295,7 +337,6 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 		icmpCh := make(chan []byte, 16)
 		pumpCtx, cancelPumps := context.WithCancel(ctx)
 		var wg sync.WaitGroup
-		var readMu sync.Mutex
 
 		wg.Add(3)
 
@@ -323,25 +364,19 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 		go func() {
 			defer wg.Done()
 			for {
-				if pumpCtx.Err() != nil {
+				var pkt tunPacket
+				select {
+				case <-pumpCtx.Done():
+					return
+				case pkt = <-tunPackets:
+				}
+				if pkt.err != nil {
+					errChan <- fmt.Errorf("failed to read from TUN device: %w", pkt.err)
 					return
 				}
-				buf := packetBufferPool.Get()
-				readMu.Lock()
-				n, err := cfg.Device.ReadPacket(buf[datagramContextIDHeadroom:])
-				readMu.Unlock()
+				icmp, err := ipConn.WritePacketBuffer(pkt.buf, datagramContextIDHeadroom, pkt.n)
+				packetBufferPool.Put(pkt.buf)
 				if err != nil {
-					packetBufferPool.Put(buf)
-					errChan <- fmt.Errorf("failed to read from TUN device: %w", err)
-					return
-				}
-				if pumpCtx.Err() != nil {
-					packetBufferPool.Put(buf)
-					return
-				}
-				icmp, err := ipConn.WritePacketBuffer(buf, datagramContextIDHeadroom, n)
-				if err != nil {
-					packetBufferPool.Put(buf)
 					if errors.As(err, new(*connectip.CloseError)) {
 						errChan <- fmt.Errorf("connection closed while writing to IP connection: %w", err)
 						return
@@ -349,7 +384,6 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 					log.Printf("Error writing to IP connection: %v, continuing...", err)
 					continue
 				}
-				packetBufferPool.Put(buf)
 
 				if len(icmp) > 0 {
 					select {
@@ -365,11 +399,8 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 			for {
 				packet, err := ipConn.ReadPacketZeroCopy(true)
 				if err != nil {
-					if cfg.UseHTTP2 {
-						errChan <- fmt.Errorf("connection closed while reading from IP connection: %w", err)
-						return
-					}
-					if errors.As(err, new(*connectip.CloseError)) {
+					var h3Err *http3.Error
+					if cfg.UseHTTP2 || errors.Is(err, io.EOF) || errors.As(err, new(*connectip.CloseError)) || errors.As(err, &h3Err) {
 						errChan <- fmt.Errorf("connection closed while reading from IP connection: %w", err)
 						return
 					}
@@ -382,6 +413,10 @@ func MaintainTunnel(ctx context.Context, cfg MaintainTunnelConfig) {
 				}
 			}
 		}()
+
+		if cfg.OnSessionReady != nil {
+			go cfg.OnSessionReady(pumpCtx)
+		}
 
 		select {
 		case err = <-errChan:

@@ -63,7 +63,7 @@ var redirectCmd = &cobra.Command{
 			return
 		}
 
-		opts, tunDev, tunNet, err := buildNetstackTunnel(cmd, "redirect", alwaysReconnect)
+		opts, tunDev, tunNet, err := buildNetstackTunnel(cmd, "redirect", alwaysReconnect, nil)
 		if err != nil {
 			cmd.Println(err)
 			return
