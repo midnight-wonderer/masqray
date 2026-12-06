@@ -304,7 +304,7 @@ func resolveSNI(cmd *cobra.Command, isL4 bool) (string, error) {
 }
 
 func defaultSNIForConfig(cfg *config.Config, isL4 bool) string {
-	zt := cfg != nil && cfg.IsZeroTrust()
+	zt := cfg != nil && cfg.ZeroTrust
 	if isL4 {
 		if zt {
 			return internal.L4ZeroTierSNI

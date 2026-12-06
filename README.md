@@ -444,7 +444,7 @@ Example config:
 - `access_token`: Access token given by the server to us upon registration/login. **Confidential.** This is used for API calls.
 - `ipv4`: Internal IPv4 address assigned to the device by the Cloudflare WARP network. **Public.** This is assigned to the device's interface and is also used for communication between devices in the [port forwarding mode](#port-forwarding-mode-for-advanced-users-cross-platform).
 - `ipv6`: Internal IPv6 address assigned to the device by the Cloudflare WARP network. **Public.** This is assigned to the device's interface and is also used for communication between devices in the [port forwarding mode](#port-forwarding-mode-for-advanced-users-cross-platform).
-- `zero_trust`: Whether this device is enrolled in a Cloudflare Zero Trust account. **Public.** Persisted by `register` and `enroll` so `masqray` automatically defaults to the Zero Trust SNI (`zt-masque.cloudflareclient.com`, or `zt-masque-proxy.cloudflareclient.com` with `--l4`). Older configs without this field also fall back to detecting Zero Trust CGNAT/ULA tunnel IP ranges.
+- `zero_trust`: Whether this device is enrolled in a Cloudflare Zero Trust account. **Public.** Persisted by `register` and `enroll` so `masqray` automatically defaults to the Zero Trust SNI (`zt-masque.cloudflareclient.com`, or `zt-masque-proxy.cloudflareclient.com` with `--l4`). Older Zero Trust configs without this field keep the previous consumer SNI default until you re-run `enroll` or set `"zero_trust": true`.
 
 ## ZeroTrust support
 
@@ -464,7 +464,7 @@ Warp to warp communication is supported by all modes of this tool if you have it
 > **You must reconnect after making changes for them to take effect.**
 
 > [!NOTE]
-> When `zero_trust` is `true` in `config.json` (or when Zero Trust CGNAT/ULA tunnel IPs are detected in an older config), `masqray` automatically defaults to `zt-masque.cloudflareclient.com` for L3 modes and `zt-masque-proxy.cloudflareclient.com` for `proxy --l4`. You can still override this anytime with `-s <sni>`.
+> When `zero_trust` is `true` in `config.json` (set by `register --jwt`, `enroll`, or manually), `masqray` automatically defaults to `zt-masque.cloudflareclient.com` for L3 modes and `zt-masque-proxy.cloudflareclient.com` for `proxy --l4`. You can still override this anytime with `-s <sni>`.
 
 ## Performance
 

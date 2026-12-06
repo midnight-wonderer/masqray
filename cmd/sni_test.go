@@ -58,9 +58,9 @@ func TestAccountDataIsZeroTrust(t *testing.T) {
 }
 
 func TestDefaultSNIForConfig(t *testing.T) {
-	consumer := &config.Config{IPv4: "172.16.0.2", IPv6: "2606:4700:110::1"}
+	consumer := &config.Config{IPv4: "172.16.0.2", IPv6: "2606:4700:110::1", ZeroTrust: false}
 	ztFlag := &config.Config{IPv4: "172.16.0.2", ZeroTrust: true}
-	ztLegacy := &config.Config{IPv4: "100.96.0.3", IPv6: "2606:4700:110::1"}
+	unflaggedCGNAT := &config.Config{IPv4: "100.96.0.3", IPv6: "2606:4700:110::1", ZeroTrust: false}
 
 	tests := []struct {
 		name string
@@ -68,12 +68,14 @@ func TestDefaultSNIForConfig(t *testing.T) {
 		isL4 bool
 		want string
 	}{
+		{name: "nil config L3", cfg: nil, isL4: false, want: internal.ConnectSNI},
+		{name: "nil config L4", cfg: nil, isL4: true, want: internal.L4ConnectSNI},
 		{name: "consumer L3", cfg: consumer, isL4: false, want: internal.ConnectSNI},
 		{name: "consumer L4", cfg: consumer, isL4: true, want: internal.L4ConnectSNI},
 		{name: "zt flag L3", cfg: ztFlag, isL4: false, want: internal.ZeroTierSNI},
 		{name: "zt flag L4", cfg: ztFlag, isL4: true, want: internal.L4ZeroTierSNI},
-		{name: "zt legacy L3", cfg: ztLegacy, isL4: false, want: internal.ZeroTierSNI},
-		{name: "zt legacy L4", cfg: ztLegacy, isL4: true, want: internal.L4ZeroTierSNI},
+		{name: "unflagged CGNAT stays consumer L3", cfg: unflaggedCGNAT, isL4: false, want: internal.ConnectSNI},
+		{name: "unflagged CGNAT stays consumer L4", cfg: unflaggedCGNAT, isL4: true, want: internal.L4ConnectSNI},
 	}
 
 	for _, tc := range tests {

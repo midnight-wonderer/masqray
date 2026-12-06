@@ -103,9 +103,8 @@ var enrollCmd = &cobra.Command{
 
 		zeroTrust := accountData.IsZeroTrust()
 		if !zeroTrust && accountData.Account.AccountType == "" {
-			// If EnrollKey omitted account metadata, preserve prior detection or check assigned tunnel IPs.
-			zeroTrust = config.AppConfig.ZeroTrust ||
-				config.IsZeroTrustIPs(accountData.Config.Interface.Addresses.V4, accountData.Config.Interface.Addresses.V6)
+			// If EnrollKey omitted account metadata, preserve the existing flag.
+			zeroTrust = config.AppConfig.ZeroTrust
 		}
 
 		config.AppConfig = config.Config{
