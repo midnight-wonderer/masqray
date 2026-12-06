@@ -101,6 +101,13 @@ var enrollCmd = &cobra.Command{
 			h2v4 = config.DefaultEndpointH2V4
 		}
 
+		zeroTrust := accountData.IsZeroTrust()
+		if !zeroTrust && accountData.Account.AccountType == "" {
+			// If EnrollKey omitted account metadata, preserve prior detection or check assigned tunnel IPs.
+			zeroTrust = config.AppConfig.ZeroTrust ||
+				config.IsZeroTrustIPs(accountData.Config.Interface.Addresses.V4, accountData.Config.Interface.Addresses.V6)
+		}
+
 		config.AppConfig = config.Config{
 			PrivateKey: base64.StdEncoding.EncodeToString(privKeyBytes),
 			// TODO: proper endpoint parsing in utils
@@ -115,6 +122,7 @@ var enrollCmd = &cobra.Command{
 			AccessToken:    config.AppConfig.AccessToken,
 			IPv4:           accountData.Config.Interface.Addresses.V4,
 			IPv6:           accountData.Config.Interface.Addresses.V6,
+			ZeroTrust:      zeroTrust,
 		}
 
 		if err := config.AppConfig.SaveConfig(configPath); err != nil {

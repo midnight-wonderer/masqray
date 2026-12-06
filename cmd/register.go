@@ -86,6 +86,8 @@ var registerCmd = &cobra.Command{
 
 		log.Printf("Successful registration. Saving config...")
 
+		zeroTrust := jwt != "" || accountData.IsZeroTrust() || updatedAccountData.IsZeroTrust()
+
 		config.AppConfig = config.Config{
 			PrivateKey: base64.StdEncoding.EncodeToString(privKey),
 			// TODO: proper endpoint parsing in utils
@@ -100,6 +102,7 @@ var registerCmd = &cobra.Command{
 			AccessToken:    accountData.Token,
 			IPv4:           updatedAccountData.Config.Interface.Addresses.V4,
 			IPv6:           updatedAccountData.Config.Interface.Addresses.V6,
+			ZeroTrust:      zeroTrust,
 		}
 
 		if err := config.AppConfig.SaveConfig(configPath); err != nil {

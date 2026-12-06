@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"net/netip"
 	"os"
+	"strings"
 )
 
 // Config represents the application configuration structure, containing essential details such as keys, endpoints, and access tokens.
@@ -22,6 +24,7 @@ type Config struct {
 	AccessToken    string `json:"access_token"`     // Authentication token for API access
 	IPv4           string `json:"ipv4"`             // Assigned IPv4 address
 	IPv6           string `json:"ipv6"`             // Assigned IPv6 address
+	ZeroTrust      bool   `json:"zero_trust"`       // Whether the account is a Cloudflare Zero Trust enrollment
 }
 
 // AppConfig holds the global application configuration.
@@ -118,4 +121,48 @@ func (*Config) GetEcEndpointPublicKey() (*ecdsa.PublicKey, error) {
 	}
 
 	return ecPubKey, nil
+}
+
+var (
+	cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+	ulaPrefix   = netip.MustParsePrefix("fc00::/7")
+)
+
+// IsZeroTrustIPs reports whether either assigned tunnel IP falls in ranges
+// typically allocated to Cloudflare Zero Trust virtual networks (CGNAT 100.64.0.0/10 or IPv6 ULA fc00::/7).
+func IsZeroTrustIPs(ipv4, ipv6 string) bool {
+	if addr, ok := parseConfigAddr(ipv4); ok && addr.Is4() && cgnatPrefix.Contains(addr) {
+		return true
+	}
+	if addr, ok := parseConfigAddr(ipv6); ok && addr.Is6() && ulaPrefix.Contains(addr) {
+		return true
+	}
+	return false
+}
+
+func parseConfigAddr(raw string) (netip.Addr, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Addr{}, false
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return addr, true
+	}
+	if prefix, err := netip.ParsePrefix(s); err == nil {
+		return prefix.Addr(), true
+	}
+	return netip.Addr{}, false
+}
+
+// IsZeroTrust reports whether this configuration targets a Cloudflare Zero Trust account.
+// It checks the persisted ZeroTrust flag first and falls back to tunnel IP heuristics
+// for older configs created before zero_trust was stored.
+func (c *Config) IsZeroTrust() bool {
+	if c == nil {
+		return false
+	}
+	if c.ZeroTrust {
+		return true
+	}
+	return IsZeroTrustIPs(c.IPv4, c.IPv6)
 }

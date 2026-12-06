@@ -1,5 +1,7 @@
 package models
 
+import "strings"
+
 type Registration struct {
 	Key       string `json:"key"`
 	InstallID string `json:"install_id"`
@@ -98,7 +100,19 @@ type Peer struct {
 
 type Policy struct {
 	TunnelProtocol string `json:"tunnel_protocol"`
+	Organization   string `json:"organization,omitempty"`
 	// TODO: add ZeroTier fields
+}
+
+// IsZeroTrust reports whether the account payload represents a Cloudflare Zero Trust enrollment.
+func (a *AccountData) IsZeroTrust() bool {
+	if a == nil {
+		return false
+	}
+	return strings.EqualFold(a.Account.AccountType, "team") ||
+		a.Account.Organization != "" ||
+		a.Account.Managed != "" ||
+		a.Policy.Organization != ""
 }
 
 type Devices []Device

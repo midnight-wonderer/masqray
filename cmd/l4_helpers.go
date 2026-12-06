@@ -109,7 +109,12 @@ func buildL4Proxy(cmd *cobra.Command, mode string) (l4ProxyOptions, *api.L4Proxy
 	if err != nil {
 		return opts, nil, fmt.Errorf("failed to generate cert: %v", err)
 	}
-	tlsConfig, err := api.PrepareTlsConfig(privKey, peerPubKey, cert, internal.L4ConnectSNI, opts.insecure)
+	sni, err := resolveSNI(cmd, true)
+	if err != nil {
+		return opts, nil, err
+	}
+	log.Printf("Using MASQUE SNI %s", sni)
+	tlsConfig, err := api.PrepareTlsConfig(privKey, peerPubKey, cert, sni, opts.insecure)
 	if err != nil {
 		return opts, nil, fmt.Errorf("failed to prepare TLS config: %v", err)
 	}

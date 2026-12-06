@@ -77,7 +77,7 @@ func addNetstackTunnelFlags(cmd *cobra.Command, dnsDesc string) {
 	cmd.Flags().BoolP("ipv6", "6", false, "Use IPv6 for MASQUE connection")
 	cmd.Flags().BoolP("no-tunnel-ipv4", "F", false, "Disable IPv4 inside the MASQUE tunnel")
 	cmd.Flags().BoolP("no-tunnel-ipv6", "S", false, "Disable IPv6 inside the MASQUE tunnel")
-	cmd.Flags().StringP("sni-address", "s", internal.ConnectSNI, "SNI address to use for MASQUE connection")
+	cmd.Flags().StringP("sni-address", "s", "", "SNI address to use for MASQUE connection (default: auto-selected from config and mode)")
 	cmd.Flags().DurationP("keepalive-period", "k", 30*time.Second, "Keepalive period for MASQUE connection")
 	cmd.Flags().IntP("mtu", "m", 1280, "MTU for MASQUE connection")
 	cmd.Flags().Uint16P("initial-packet-size", "i", internal.DefaultInitialPacketSize, "Custom initial packet size for MASQUE connection (0 = auto with PMTU discovery)")
@@ -109,10 +109,11 @@ func buildNetstackTunnel(cmd *cobra.Command, mode string, alwaysReconnect bool) 
 		return opts, nil, nil, fmt.Errorf("config not loaded: please register first")
 	}
 
-	sni, err := cmd.Flags().GetString("sni-address")
+	sni, err := resolveSNI(cmd, false)
 	if err != nil {
-		return opts, nil, nil, fmt.Errorf("failed to get SNI address: %w", err)
+		return opts, nil, nil, err
 	}
+	log.Printf("Using MASQUE SNI %s", sni)
 	privKey, err := config.AppConfig.GetEcPrivateKey()
 	if err != nil {
 		return opts, nil, nil, fmt.Errorf("failed to get private key: %w", err)
@@ -287,4 +288,31 @@ func buildNetstackTunnel(cmd *cobra.Command, mode string, alwaysReconnect bool) 
 	}()
 
 	return opts, tunDev, tunNet, nil
+}
+
+func resolveSNI(cmd *cobra.Command, isL4 bool) (string, error) {
+	if cmd != nil && cmd.Flags().Lookup("sni-address") != nil {
+		sni, err := cmd.Flags().GetString("sni-address")
+		if err != nil {
+			return "", fmt.Errorf("failed to get SNI address: %w", err)
+		}
+		if cmd.Flags().Changed("sni-address") {
+			return sni, nil
+		}
+	}
+	return defaultSNIForConfig(&config.AppConfig, isL4), nil
+}
+
+func defaultSNIForConfig(cfg *config.Config, isL4 bool) string {
+	zt := cfg != nil && cfg.IsZeroTrust()
+	if isL4 {
+		if zt {
+			return internal.L4ZeroTierSNI
+		}
+		return internal.L4ConnectSNI
+	}
+	if zt {
+		return internal.ZeroTierSNI
+	}
+	return internal.ConnectSNI
 }

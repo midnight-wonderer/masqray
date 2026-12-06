@@ -426,7 +426,8 @@ Example config:
   "id": "00000000-0000-0000-0000-000000000000",
   "access_token": "00000000-0000-0000-0000-000000000000",
   "ipv4": "172.16.0.2",
-  "ipv6": "2606:redacted:1"
+  "ipv6": "2606:redacted:1",
+  "zero_trust": false
 }
 ```
 
@@ -443,6 +444,7 @@ Example config:
 - `access_token`: Access token given by the server to us upon registration/login. **Confidential.** This is used for API calls.
 - `ipv4`: Internal IPv4 address assigned to the device by the Cloudflare WARP network. **Public.** This is assigned to the device's interface and is also used for communication between devices in the [port forwarding mode](#port-forwarding-mode-for-advanced-users-cross-platform).
 - `ipv6`: Internal IPv6 address assigned to the device by the Cloudflare WARP network. **Public.** This is assigned to the device's interface and is also used for communication between devices in the [port forwarding mode](#port-forwarding-mode-for-advanced-users-cross-platform).
+- `zero_trust`: Whether this device is enrolled in a Cloudflare Zero Trust account. **Public.** Persisted by `register` and `enroll` so `masqray` automatically defaults to the Zero Trust SNI (`zt-masque.cloudflareclient.com`, or `zt-masque-proxy.cloudflareclient.com` with `--l4`). Older configs without this field also fall back to detecting Zero Trust CGNAT/ULA tunnel IP ranges.
 
 ## ZeroTrust support
 
@@ -462,7 +464,7 @@ Warp to warp communication is supported by all modes of this tool if you have it
 > **You must reconnect after making changes for them to take effect.**
 
 > [!NOTE]
-> **You should probably set SNI to `zt-masque.cloudflareclient.com`** by specifying `-s zt-masque.cloudflareclient.com` when using any mode that involves tunnel connection. The default `consumer-masque.cloudflareclient.com` also works, but discouraged.
+> When `zero_trust` is `true` in `config.json` (or when Zero Trust CGNAT/ULA tunnel IPs are detected in an older config), `masqray` automatically defaults to `zt-masque.cloudflareclient.com` for L3 modes and `zt-masque-proxy.cloudflareclient.com` for `proxy --l4`. You can still override this anytime with `-s <sni>`.
 
 ## Performance
 

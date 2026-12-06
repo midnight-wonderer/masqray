@@ -32,11 +32,12 @@ var nativeTunCmd = &cobra.Command{
 			return
 		}
 
-		sni, err := cmd.Flags().GetString("sni-address")
+		sni, err := resolveSNI(cmd, false)
 		if err != nil {
-			cmd.Printf("Failed to get SNI address: %v\n", err)
+			cmd.Printf("%v\n", err)
 			return
 		}
+		log.Printf("Using MASQUE SNI %s", sni)
 
 		privKey, err := config.AppConfig.GetEcPrivateKey()
 		if err != nil {
@@ -248,7 +249,7 @@ func init() {
 	nativeTunCmd.Flags().BoolP("ipv6", "6", false, "Use IPv6 for MASQUE connection")
 	nativeTunCmd.Flags().BoolP("no-tunnel-ipv4", "F", false, "Disable IPv4 inside the MASQUE tunnel")
 	nativeTunCmd.Flags().BoolP("no-tunnel-ipv6", "S", false, "Disable IPv6 inside the MASQUE tunnel")
-	nativeTunCmd.Flags().StringP("sni-address", "s", internal.ConnectSNI, "SNI address to use for MASQUE connection")
+	nativeTunCmd.Flags().StringP("sni-address", "s", "", "SNI address to use for MASQUE connection (default: auto-selected from config and mode)")
 	nativeTunCmd.Flags().DurationP("keepalive-period", "k", 30*time.Second, "Keepalive period for MASQUE connection")
 	nativeTunCmd.Flags().IntP("mtu", "m", 1280, "MTU for MASQUE connection")
 	nativeTunCmd.Flags().Uint16P("initial-packet-size", "i", internal.DefaultInitialPacketSize, "Custom initial packet size for MASQUE connection (0 = auto with PMTU discovery)")
